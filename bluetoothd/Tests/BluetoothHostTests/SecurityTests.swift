@@ -21,6 +21,13 @@ private func hex(_ value: String) -> Data {
     #expect(stk == Data(hex("9a1fe1f0e8b0f49b5b4216ae796da062").reversed()))
 }
 
+private actor BondEventRecorder {
+    var transitions: [Bool] = []
+    var missingKeys = 0
+    func record(_ active: Bool) { transitions.append(active) }
+    func missing() { missingKeys += 1 }
+}
+
 private actor PairLoopback {
     var initiator: SecurityManager?
     var responder: SecurityManager?
@@ -48,8 +55,10 @@ private actor PairLoopback {
     let local = try BluetoothPeer("11:22:33:44:55:66")
     let remote = try BluetoothPeer("12:23:34:45:56:67")
     let loop = PairLoopback()
+    let events = BondEventRecorder()
     let a = SecurityManager(link: .init(identifier: UUID(), handle: 1, peer: remote, central: true, interval: 24, latency: 0, supervisionTimeout: 200), local: local, store: initiatorStore,
-                            transmit: { await loop.toResponder($0) }, startEncryption: { await loop.encrypt($0) }, replyKey: { _ in }, changed: { _ in })
+                            transmit: { await loop.toResponder($0) }, startEncryption: { await loop.encrypt($0) }, replyKey: { _ in }, changed: { _ in },
+                            bondingChanged: { await events.record($0) }, keyMissing: { await events.missing() })
     let b = SecurityManager(link: .init(identifier: UUID(), handle: 1, peer: local, central: false, interval: 24, latency: 0, supervisionTimeout: 200), local: remote, store: responderStore,
                             transmit: { await loop.toInitiator($0) }, startEncryption: { _ in }, replyKey: { await loop.reply($0) }, changed: { _ in })
     await loop.install(a, b)
@@ -62,9 +71,12 @@ private actor PairLoopback {
     #expect(security.secureConnections == secure)
     #expect(security.authenticated == secure)
     if deferred {
+        #expect(await a.isBonding)
+        #expect(await events.transitions == [true])
         #expect(await initiatorStore.bond(for: remote) == nil)
         if !secure {
             await a.discardDeferredBond()
+            #expect(await events.transitions == [true, false])
             #expect(await initiatorStore.bond(for: remote) == nil)
             await a.close(); await b.close()
             return
@@ -76,7 +88,10 @@ private actor PairLoopback {
     let peripheral = try #require(await responderStore.bond(for: local))
     #expect(central.peerKey?.key == peripheral.localKey?.key)
     #expect(central.peerIRK == peripheral.localIRK)
+    await a.longTermKeyRequested(random: Data(repeating: 0xff, count: 8), ediv: 0xffff)
+    #expect(await events.missingKeys == 1)
     await a.close(); await b.close()
+    #expect(await events.transitions == [true, false])
 }
 
 @Test func signedWritesPersistAndRejectReplay() async throws {
