@@ -201,6 +201,9 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case readMultiple(connection: UUID, handles: [UInt16], variableLength: Bool)
     case write(connection: UUID, handle: UInt16, value: Data, offset: UInt16, withResponse: Bool)
     case reliableWrite(connection: UUID, writes: [IPCWrite])
+    case beginReliableWrite(connection: UUID)
+    case prepareReliableWrite(connection: UUID, write: IPCWrite)
+    case endReliableWrite(connection: UUID, execute: Bool)
     case signedWrite(connection: UUID, handle: UInt16, value: Data)
     case subscribe(connection: UUID, descriptor: UInt16, notifications: Bool, indications: Bool)
     case publish(service: IPCServiceDefinition, dynamic: Bool)
@@ -232,6 +235,7 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case configurePrivacy(enabled: Bool)
     case suspend
     case resume
+    case scanSuspendMode
     case monitorBattery(connection: UUID)
     case batteryInfo(peer: String)
     case reportBattery(peer: String, source: String, percentage: UInt8)
@@ -296,6 +300,7 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case advertisingSet(UInt8)
     case advertisingAddress(String?)
     case scannerHardwareOffload(Bool)
+    case scanSuspended(Bool)
     case controllerModalias(String)
     case advertisementMonitor(UUID)
     case discoveryStatus(discovering: Bool, ownerActive: Bool, remainingMilliseconds: UInt64?)
