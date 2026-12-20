@@ -107,6 +107,10 @@ public actor SecurityManager {
     private let startEncryption: @Sendable (LELongTermKey) async throws -> Void
     private let replyKey: @Sendable (Data?) async throws -> Void
     private let changed: @Sendable (LinkSecurity) async -> Void
+    private let bondingChanged: @Sendable (Bool) async -> Void
+    private let keyMissing: @Sendable () async -> Void
+    /// Whether a bond is being negotiated or awaits deferred persistence.
+    public private(set) var isBonding = false
     private var pairing: Pairing?
     private var deferredBond: BluetoothBond?
     private var defaultOptions: PairingOptions?
@@ -123,7 +127,9 @@ public actor SecurityManager {
                 transmit: @escaping @Sendable (Data) async throws -> Void,
                 startEncryption: @escaping @Sendable (LELongTermKey) async throws -> Void,
                 replyKey: @escaping @Sendable (Data?) async throws -> Void,
-                changed: @escaping @Sendable (LinkSecurity) async -> Void) {
+                changed: @escaping @Sendable (LinkSecurity) async -> Void,
+                bondingChanged: @escaping @Sendable (Bool) async -> Void = { _ in },
+                keyMissing: @escaping @Sendable () async -> Void = {}) {
         self.link = link
         self.local = link.localAddress ?? local
         self.store = store
@@ -131,6 +137,8 @@ public actor SecurityManager {
         self.startEncryption = startEncryption
         self.replyKey = replyKey
         self.changed = changed
+        self.bondingChanged = bondingChanged
+        self.keyMissing = keyMissing
     }
 
     /// Register policy for peer-initiated pairing; absence rejects new bonds.
@@ -175,9 +183,13 @@ public actor SecurityManager {
             if link.central {
                 let request = try features(options, opcode: 1)
                 pairing = Pairing(options: options, explicit: true, request: request, stage: .response, bond: .init(peer: link.peer))
+                await reportBonding(options.bonding)
+                guard pairing != nil, !closed else { return }
                 try await transmit(request.packet)
             } else {
                 pendingOptions = options
+                await reportBonding(options.bonding)
+                guard pendingOptions != nil, !closed else { return }
                 try await transmit(Data([0x0b, auth(options)]))
             }
         } catch { await fail(error, notify: true) }
@@ -229,6 +241,8 @@ public actor SecurityManager {
             let response = try features(options, opcode: 2, request: request)
             pairing = Pairing(options: options, explicit: explicit, request: request, response: response, stage: .response, bond: .init(peer: link.peer))
             armTimer()
+            await reportBonding(options.bonding && request.authentication & 1 != 0)
+            guard pairing != nil, !closed else { return }
             try await transmit(response.packet)
             try await negotiate()
         case 2:
@@ -255,7 +269,9 @@ public actor SecurityManager {
                       case .accept = await options.agent(.authorize(link.peer)) else { throw SMPFailure(0x05) }
                 pairing = Pairing(options: options, explicit: false, request: try features(options, opcode: 1), stage: .response, bond: .init(peer: link.peer))
                 armTimer()
-                try await transmit(pairing!.request.packet)
+                await reportBonding(options.bonding)
+                guard let request = pairing?.request, !closed else { return }
+                try await transmit(request.packet)
             }
         case 0x0c: try await publicKey(bytes)
         case 0x0d: try await dhCheck(bytes)
@@ -436,6 +452,7 @@ public actor SecurityManager {
                     ediv == local.ediv, random == local.random { key = local; reconnectKey = local }
             else { key = nil }
             try await replyKey(key?.key)
+            if key == nil { await keyMissing() }
         } catch { await fail(error, notify: false) }
     }
 
@@ -445,6 +462,7 @@ public actor SecurityManager {
         guard enabled, status == 0 else {
             security = LinkSecurity()
             await changed(security)
+            if status == 0x06 { await keyMissing() }
             await fail(BluetoothHostError.controllerStatus(status), notify: false)
             return
         }
@@ -546,6 +564,7 @@ public actor SecurityManager {
         }
         pairing = nil
         complete(security)
+        if deferredBond == nil { await reportBonding(false) }
     }
 
     /// Commit a new system HID bond only after the HID profile has initialized.
@@ -554,9 +573,19 @@ public actor SecurityManager {
         bond.systemHID = true
         try await store.save(bond, replacing: true)
         deferredBond = nil
+        await reportBonding(false)
     }
 
-    func discardDeferredBond() { deferredBond = nil }
+    func discardDeferredBond() async {
+        deferredBond = nil
+        await reportBonding(false)
+    }
+
+    private func reportBonding(_ active: Bool) async {
+        guard isBonding != active else { return }
+        isBonding = active
+        await bondingChanged(active)
+    }
 
     private func armTimer() {
         timer?.cancel()
@@ -583,6 +612,7 @@ public actor SecurityManager {
         timer = nil
         waiter?.resume(throwing: error)
         waiter = nil
+        if deferredBond == nil { await reportBonding(false) }
         if notify, !closed, wasActive || processing { try? await transmit(Data([5, (error as? SMPFailure)?.reason ?? 8])) }
     }
 
