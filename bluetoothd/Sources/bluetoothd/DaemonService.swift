@@ -65,14 +65,20 @@ private final class PeerConnection: @unchecked Sendable {
 
 /// One launchd Mach service, with independent resource ownership per XPC connection.
 final class DaemonService: @unchecked Sendable {
-    private let listener: xpc_connection_t
+    private let listeners: [xpc_connection_t]
     private let registry: BluetoothAdapterRegistry
     init(registry: BluetoothAdapterRegistry) {
         self.registry = registry
-        listener = xpc_connection_create_mach_service(BluetoothService.machService, nil, UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER))
+        listeners = [BluetoothService.machService, BluetoothService.legacyMachService].map {
+            xpc_connection_create_mach_service($0, nil, UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER))
+        }
     }
 
     func start() {
+        for listener in listeners { start(listener) }
+    }
+
+    private func start(_ listener: xpc_connection_t) {
         xpc_connection_set_event_handler(listener) { [registry] event in
             guard xpc_get_type(event) == XPC_TYPE_CONNECTION else { return }
             let peer = PeerConnection(event)
@@ -233,8 +239,15 @@ private actor PeerSession {
         case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter: throw BluetoothHostError.invalidParameter
         case .startScan(let services, let duplicates):
             try await host.startScan(owner: owner, services: try services.map(Self.uuid), duplicates: duplicates)
+        case .filteredScan(let filter, let active, let duplicates):
+            let value = try LEScanFilter(services: filter.services.map(Self.uuid), peer: filter.peer.map(BluetoothPeer.init), namePrefix: filter.namePrefix,
+                                         manufacturer: filter.manufacturer, manufacturerData: filter.manufacturerData, manufacturerMask: filter.manufacturerMask,
+                                         serviceDataUUID: filter.serviceDataUUID.map(Self.uuid), serviceData: filter.serviceData, serviceDataMask: filter.serviceDataMask)
+            try await host.startScan(owner: owner, filter: value, duplicates: duplicates, active: active)
         case .stopScan: try await host.stopScan(owner: owner)
         case .connect(let peer): return .link(Self.link(try await host.connect(owner: owner, peer: try BluetoothPeer(peer))))
+        case .startBackgroundConnection(let peer): try await host.startBackgroundConnection(owner: owner, peer: BluetoothPeer(peer))
+        case .stopBackgroundConnection(let peer): try await host.stopBackgroundConnection(owner: owner, peer: BluetoothPeer(peer))
         case .disconnect(let id): try await host.disconnect(owner: owner, connection: id)
         case .pair(let peer, let passkey, let authenticated, let systemHID):
             try requirePrivilege()
@@ -298,6 +311,22 @@ private actor PeerSession {
         case .enablePeriodicAdvertising(let handle, let enabled): try await host.enablePeriodicAdvertising(owner: owner, handle: handle, enabled: enabled)
         case .removeAdvertisingSet(let handle): try await host.removeAdvertisingSet(owner: owner, handle: handle)
         case .configurePrivacy(let enabled): try requirePrivilege(); try await host.configurePrivacy(enabled: enabled)
+        case .suspend: try requirePrivilege(); try await host.suspend()
+        case .resume: try requirePrivilege(); try await host.resume()
+        case .monitorBattery(let id): return .batteries(try await host.monitorBattery(owner: owner, connection: id).map(Self.battery))
+        case .batteryInfo(let peer): return .batteries(await host.batteryInfo(peer: try BluetoothPeer(peer)).map(Self.battery))
+        case .reportBattery(let peer, let source, let percentage):
+            try requirePrivilege(); try await host.reportBattery(owner: owner, peer: BluetoothPeer(peer), source: source, percentage: percentage)
+        case .controllerDiagnostics:
+            try requirePrivilege()
+            let value = await host.adapter.controller.statistics()
+            return .diagnostics(IPCControllerDiagnostics(commandsSent: value.commandsSent, aclSent: value.aclSent,
+                                                          eventsReceived: value.eventsReceived, aclReceived: value.aclReceived,
+                                                          resets: value.resets, overflows: value.overflows, capturePath: value.tracePath))
+        case .setHCICapture(let enabled):
+            try requirePrivilege()
+            let path = enabled ? URL(fileURLWithPath: "/var/db/bluetooth/traces/\(UUID().uuidString).btsnoop") : nil
+            return .capturePath(try await host.adapter.controller.setTrace(path: path))
         case .updateConnection(let connection, let intervalMin, let intervalMax, let latency, let timeout): try await host.adapter.updateConnection(host.link(owner: owner, connection: connection), intervalMin: intervalMin, intervalMax: intervalMax, latency: latency, timeout: timeout)
         case .readPHY(let connection):
             let phy = try await host.adapter.readPHY(host.link(owner: owner, connection: connection))
@@ -380,6 +409,9 @@ private actor PeerSession {
         case .security(let id, let value): peer.send(IPCEvent.security(connection: id, encrypted: value.encrypted, authenticated: value.authenticated, secureConnections: value.secureConnections, keySize: value.keySize), event: true)
         case .value(let id, let value): peer.send(IPCEvent.value(connection: id, handle: value.handle, data: value.value, indication: value.indication), event: true)
         case .incomingChannel(let connection, let channel, let psm): peer.send(IPCEvent.incomingChannel(connection: connection, channel: channel, psm: psm), event: true)
+        case .advertisingStopped(let handle, let status, let completedEvents): peer.send(IPCEvent.advertisingStopped(handle: handle, status: status, completedEvents: completedEvents), event: true)
+        case .suspended(let value): peer.send(IPCEvent.suspended(value), event: true)
+        case .battery(let value): peer.send(IPCEvent.battery(Self.battery(value)), event: true)
         }
     }
 
@@ -451,6 +483,9 @@ private actor PeerSession {
     }
     private static func adapter(_ value: LEControllerInfo) -> IPCAdapter {
         IPCAdapter(identifier: value.transport.identifier, address: value.address.description, vendor: value.transport.vendor, product: value.transport.product, features: value.features)
+    }
+    private static func battery(_ value: BluetoothBatteryInfo) -> IPCBatteryInfo {
+        IPCBatteryInfo(peer: value.peer.description, source: value.source, percentage: value.percentage)
     }
     private static func managedAdapter(_ value: ManagedBluetoothAdapter) -> IPCManagedAdapter {
         IPCManagedAdapter(identifier: value.identifier, adapter: adapter(value.info), available: value.available,
