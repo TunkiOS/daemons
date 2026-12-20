@@ -152,6 +152,10 @@ public actor LEAdapter {
     private var connectionWaiter: (peer: BluetoothPeer, id: UUID, continuation: CheckedContinuation<LELink, any Error>)?
     private var connectionTimer: Task<Void, Never>?
     private var scanEnabled = false
+    private var scanRequested = false
+    private var scanActive = true
+    private var scanDuplicates = false
+    private var scanOperation: (id: UUID, task: Task<Void, any Error>)?
     private var advertisingEnabled = false
     private var legacySet: UInt8?
     private var advertisingSets: [UInt8: LEAdvertisingParameters] = [:]
@@ -257,7 +261,36 @@ public actor LEAdapter {
     /// Enable or disable active/passive legacy discovery; clients filter reports independently.
     public func setScan(enabled: Bool, active: Bool = true, filterDuplicates: Bool = false) async throws {
         guard info != nil else { throw BluetoothHostError.unavailable }
-        if enabled == scanEnabled { return }
+        scanRequested = enabled
+        scanActive = active
+        scanDuplicates = filterDuplicates
+        try await reconcileScan()
+    }
+
+    private func reconcileScan() async throws {
+        if let operation = scanOperation {
+            try await operation.task.value
+            if scanOperation?.id == operation.id { scanOperation = nil }
+            if info != nil, scanEnabled != (scanRequested && connectionWaiter == nil) { try await reconcileScan() }
+            return
+        }
+        let id = UUID()
+        let operation = Task { try await self.applyScanState() }
+        scanOperation = (id, operation)
+        defer { if scanOperation?.id == id { scanOperation = nil } }
+        try await operation.value
+    }
+
+    private func applyScanState() async throws {
+        while info != nil {
+            try Task.checkCancellation()
+            let enabled = scanRequested && connectionWaiter == nil
+            if enabled == scanEnabled { return }
+            try await setHardwareScan(enabled: enabled, active: scanActive, filterDuplicates: scanDuplicates)
+        }
+    }
+
+    private func setHardwareScan(enabled: Bool, active: Bool, filterDuplicates: Bool) async throws {
         if info?.extendedAdvertising == true {
             if enabled {
                 var parameters = Data([ownAddressType, 0, 1, active ? 1 : 0])
@@ -453,11 +486,24 @@ public actor LEAdapter {
 
     private func initiate(_ peer: BluetoothPeer, id: UUID) async {
         guard connectionWaiter?.id == id else { return }
-        var parameters = Data(littleEndian: UInt16(0x0060)) + Data(littleEndian: UInt16(0x0030))
-        parameters += Data([0, peer.type & 1]) + Data(peer.address.littleEndian) + Data([ownAddressType])
-        for value: UInt16 in [0x0018, 0x0028, 0, 0x01f4, 0, 0] { parameters += Data(littleEndian: value) }
-        do { _ = try await controller.command(opcode: 0x200d, parameters: parameters) }
-        catch { finishConnection(id, result: .failure(error)) }
+        do {
+            // Controllers may require discovery to stop during initiation. Keep
+            // the client scan lease and resume it after the procedure completes.
+            try await reconcileScan()
+            guard connectionWaiter?.id == id, let info else { return }
+            let interval = Data(littleEndian: UInt16(0x0060)) + Data(littleEndian: UInt16(0x0030))
+            var parameters: Data
+            let opcode: UInt16
+            if info.extendedAdvertising {
+                opcode = 0x2043
+                parameters = Data([0, ownAddressType, peer.type & 1]) + Data(peer.address.littleEndian) + Data([1]) + interval
+            } else {
+                opcode = 0x200d
+                parameters = interval + Data([0, peer.type & 1]) + Data(peer.address.littleEndian) + Data([ownAddressType])
+            }
+            for value: UInt16 in [0x0006, 0x0028, 0, 0x01f4, 0, 0] { parameters += Data(littleEndian: value) }
+            _ = try await controller.command(opcode: opcode, parameters: parameters)
+        } catch { finishConnection(id, result: .failure(error)) }
     }
 
     private func finishConnection(_ id: UUID, result: Result<LELink, any Error>) {
@@ -466,6 +512,7 @@ public actor LEAdapter {
         connectionTimer?.cancel()
         connectionTimer = nil
         waiter.continuation.resume(with: result)
+        if info != nil { Task { try? await self.reconcileScan() } }
     }
 
     private func cancelConnection(_ id: UUID, error: any Error) async {
@@ -603,6 +650,9 @@ public actor LEAdapter {
 
     private func reset(_ error: BluetoothHostError) {
         info = nil
+        scanOperation?.task.cancel()
+        scanOperation = nil
+        scanRequested = false
         scanEnabled = false
         advertisingEnabled = false
         legacySet = nil
