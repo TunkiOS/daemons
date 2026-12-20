@@ -1,0 +1,220 @@
+import Foundation
+
+/// Public service and wire protocol identifiers.
+public enum BluetoothService {
+    public static let machService = "org.puredarwin.bluetoothd"
+    public static let version: UInt64 = 1
+    public static let maximumPayload = 1_048_576
+}
+
+/// A discovered service in a particular connection's current attribute database.
+public struct IPCService: Codable, Sendable, Equatable {
+    public let uuid: String
+    public let handle: UInt16
+    public let endHandle: UInt16
+    public let primary: Bool
+    public init(uuid: String, handle: UInt16, endHandle: UInt16, primary: Bool) {
+        self.uuid = uuid; self.handle = handle; self.endHandle = endHandle; self.primary = primary
+    }
+}
+
+public struct IPCCharacteristic: Codable, Sendable, Equatable {
+    public let uuid: String
+    public let declarationHandle: UInt16
+    public let valueHandle: UInt16
+    public let endHandle: UInt16
+    public let properties: UInt8
+    public init(uuid: String, declarationHandle: UInt16, valueHandle: UInt16, endHandle: UInt16, properties: UInt8) {
+        self.uuid = uuid; self.declarationHandle = declarationHandle; self.valueHandle = valueHandle
+        self.endHandle = endHandle; self.properties = properties
+    }
+}
+
+public struct IPCDescriptor: Codable, Sendable, Equatable {
+    public let uuid: String
+    public let handle: UInt16
+    public init(uuid: String, handle: UInt16) { self.uuid = uuid; self.handle = handle }
+}
+
+public struct IPCValue: Codable, Sendable, Equatable {
+    public let handle: UInt16
+    public let value: Data
+    public init(handle: UInt16, value: Data) { self.handle = handle; self.value = value }
+}
+
+public struct IPCWrite: Codable, Sendable, Equatable {
+    public let handle: UInt16
+    public let offset: UInt16
+    public let value: Data
+    public init(handle: UInt16, offset: UInt16 = 0, value: Data) { self.handle = handle; self.offset = offset; self.value = value }
+}
+
+public struct IPCDescriptorDefinition: Codable, Sendable, Equatable {
+    public let uuid: String
+    public let permissions: UInt8
+    public let value: Data
+    public init(uuid: String, permissions: UInt8 = 1, value: Data = Data()) {
+        self.uuid = uuid; self.permissions = permissions; self.value = value
+    }
+}
+
+public struct IPCCharacteristicDefinition: Codable, Sendable, Equatable {
+    public let uuid: String
+    public let properties: UInt8
+    public let permissions: UInt8
+    public let value: Data
+    public let descriptors: [IPCDescriptorDefinition]
+    public init(uuid: String, properties: UInt8, permissions: UInt8, value: Data = Data(), descriptors: [IPCDescriptorDefinition] = []) {
+        self.uuid = uuid; self.properties = properties; self.permissions = permissions; self.value = value; self.descriptors = descriptors
+    }
+}
+
+public struct IPCServiceDefinition: Codable, Sendable, Equatable {
+    public let uuid: String
+    public let primary: Bool
+    public let characteristics: [IPCCharacteristicDefinition]
+    public let includedServices: [UInt16]
+    public init(uuid: String, primary: Bool = true, characteristics: [IPCCharacteristicDefinition], includedServices: [UInt16] = []) {
+        self.uuid = uuid; self.primary = primary; self.characteristics = characteristics; self.includedServices = includedServices
+    }
+}
+
+public struct IPCRegistration: Codable, Sendable, Equatable {
+    public let handle: UInt16
+    public let endHandle: UInt16
+    public let characteristics: [UInt16]
+    public let descriptors: [[UInt16]]
+    public let includedServices: [UInt16]
+    public init(handle: UInt16, endHandle: UInt16, characteristics: [UInt16], descriptors: [[UInt16]], includedServices: [UInt16]) {
+        self.handle = handle; self.endHandle = endHandle; self.characteristics = characteristics; self.descriptors = descriptors; self.includedServices = includedServices
+    }
+}
+
+public struct IPCAdapter: Codable, Sendable, Equatable {
+    public let identifier: UInt64
+    public let address: String
+    public let vendor: UInt16
+    public let product: UInt16
+    public let features: UInt64
+    public init(identifier: UInt64, address: String, vendor: UInt16, product: UInt16, features: UInt64) {
+        self.identifier = identifier; self.address = address; self.vendor = vendor; self.product = product; self.features = features
+    }
+}
+
+public struct IPCLink: Codable, Sendable, Equatable {
+    public let identifier: UUID
+    public let peer: String
+    public let central: Bool
+    public init(identifier: UUID, peer: String, central: Bool) { self.identifier = identifier; self.peer = peer; self.central = central }
+}
+
+/// Operations available through the versioned native XPC service.
+public enum IPCRequest: Codable, Sendable, Equatable {
+    case status
+    case startScan(services: [String], duplicates: Bool)
+    case stopScan
+    case connect(peer: String)
+    case disconnect(connection: UUID)
+    case pair(peer: String, passkey: UInt32?, authenticated: Bool, systemHID: Bool)
+    case removeBond(peer: String)
+    case listBonds
+    case exchangeMTU(connection: UUID)
+    case readRSSI(connection: UUID)
+    case discoverServices(connection: UUID, primary: Bool, uuid: String?)
+    case discoverIncludedServices(connection: UUID, service: IPCService)
+    case discoverCharacteristics(connection: UUID, service: IPCService)
+    case discoverDescriptors(connection: UUID, characteristic: IPCCharacteristic)
+    case read(connection: UUID, handle: UInt16, offset: UInt16)
+    case readByType(connection: UUID, uuid: String, start: UInt16, end: UInt16)
+    case readMultiple(connection: UUID, handles: [UInt16], variableLength: Bool)
+    case write(connection: UUID, handle: UInt16, value: Data, offset: UInt16, withResponse: Bool)
+    case reliableWrite(connection: UUID, writes: [IPCWrite])
+    case signedWrite(connection: UUID, handle: UInt16, value: Data)
+    case subscribe(connection: UUID, descriptor: UInt16, notifications: Bool, indications: Bool)
+    case publish(service: IPCServiceDefinition, dynamic: Bool)
+    case unpublish(handle: UInt16)
+    case advertise(data: Data, scanResponse: Data, connectable: Bool)
+    case stopAdvertising
+    case notify(connection: UUID, handle: UInt16, value: Data, confirm: Bool)
+    case respond(transaction: UUID, status: UInt8, value: Data?)
+    case pairingAnswer(transaction: UUID, accepted: Bool, passkey: UInt32?)
+    case listenLEChannel(psm: UInt16, secure: Bool)
+    case unlistenLEChannel(psm: UInt16)
+    case openLEChannel(connection: UUID, psm: UInt16, secure: Bool)
+    case sendLEChannel(channel: UUID, data: Data)
+    case receiveLEChannel(channel: UUID)
+    case closeLEChannel(channel: UUID)
+    case createAdvertisingSet(parameters: IPCAdvertisingParameters, data: Data, scanResponse: Data)
+    case setAdvertisingData(handle: UInt8, data: Data, scanResponse: Bool)
+    case updateAdvertisingParameters(handle: UInt8, parameters: IPCAdvertisingParameters)
+    case enableAdvertisingSet(handle: UInt8, enabled: Bool, duration: UInt16, maximumEvents: UInt8)
+    case configurePeriodicAdvertising(handle: UInt8, intervalMin: UInt16, intervalMax: UInt16, includeTransmitPower: Bool, data: Data)
+    case enablePeriodicAdvertising(handle: UInt8, enabled: Bool)
+    case removeAdvertisingSet(handle: UInt8)
+    case configurePrivacy(enabled: Bool)
+    case updateConnection(connection: UUID, intervalMin: UInt16, intervalMax: UInt16, latency: UInt16, timeout: UInt16)
+    case readPHY(connection: UUID)
+    case setPHY(connection: UUID, tx: UInt8, rx: UInt8, options: UInt16)
+    case setDataLength(connection: UUID, octets: UInt16, time: UInt16)
+    case openEnhancedBearers(connection: UUID, count: Int)
+}
+
+/// Successful responses are typed independently of error domains.
+public enum IPCResponse: Codable, Sendable, Equatable {
+    case success
+    case adapter(IPCAdapter?)
+    case link(IPCLink)
+    case peers([String])
+    case services([IPCService])
+    case characteristics([IPCCharacteristic])
+    case descriptors([IPCDescriptor])
+    case data(Data)
+    case values([IPCValue])
+    case mtu(UInt16)
+    case rssi(Int8?)
+    case registration(IPCRegistration)
+    case channel(UUID)
+    case advertisingSet(UInt8)
+    case phy(tx: UInt8, rx: UInt8)
+    case enhancedBearers(Int)
+}
+
+public enum IPCEvent: Codable, Sendable, Equatable {
+    case adapter(IPCAdapter?)
+    case advertisement(peer: String, data: Data, rssi: Int8?, name: String?, eventType: UInt16, sid: UInt8?)
+    case connected(IPCLink)
+    case disconnected(connection: UUID, reason: UInt8)
+    case security(connection: UUID, encrypted: Bool, authenticated: Bool, secureConnections: Bool, keySize: UInt8)
+    case value(connection: UUID, handle: UInt16, data: Data, indication: Bool)
+    case serverRead(transaction: UUID, peer: String, handle: UInt16, offset: UInt16, maximumLength: Int)
+    case serverWrite(transaction: UUID, peer: String, writes: [IPCValue], prepared: Bool)
+    case subscription(peer: String, handle: UInt16, configuration: UInt16)
+    case pairingPrompt(transaction: UUID, peer: String, kind: String, number: UInt32?)
+    case incomingChannel(connection: UUID, channel: UUID, psm: UInt16)
+}
+
+/// A structured host or ATT error returned for a particular request.
+public struct IPCError: Codable, Error, Sendable, Equatable {
+    public let domain: String
+    public let code: Int
+    public let message: String
+    public init(domain: String, code: Int, message: String) { self.domain = domain; self.code = code; self.message = message }
+}
+
+/// Parameters for a controller-managed advertising set.
+public struct IPCAdvertisingParameters: Codable, Sendable, Equatable {
+    public var connectable: Bool
+    public var scannable: Bool
+    public var legacy: Bool
+    public var intervalMin: UInt32
+    public var intervalMax: UInt32
+    public var primaryPHY: UInt8
+    public var secondaryPHY: UInt8
+    public var sid: UInt8
+    public var includeTransmitPower: Bool
+    public init(connectable: Bool = false, scannable: Bool = false, legacy: Bool = false, intervalMin: UInt32 = 160, intervalMax: UInt32 = 160, primaryPHY: UInt8 = 1, secondaryPHY: UInt8 = 1, sid: UInt8 = 0, includeTransmitPower: Bool = false) {
+        self.connectable = connectable; self.scannable = scannable; self.legacy = legacy
+        self.intervalMin = intervalMin; self.intervalMax = intervalMax; self.primaryPHY = primaryPHY
+        self.secondaryPHY = secondaryPHY; self.sid = sid; self.includeTransmitPower = includeTransmitPower
+    }
+}
