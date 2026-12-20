@@ -14,7 +14,7 @@ BluetoothHIDDevice *BluetoothHIDCreate(CFDictionaryRef properties, void *context
     if (!wrapper) return NULL;
     wrapper->device = IOHIDUserDeviceCreateWithProperties(kCFAllocatorDefault, properties, 0);
     if (!wrapper->device) { free(wrapper); return NULL; }
-    wrapper->queue = dispatch_queue_create("org.puredarwin.bluetoothd.hid", DISPATCH_QUEUE_SERIAL);
+    wrapper->queue = dispatch_queue_create("org.pureswift.bluetoothd.hid", DISPATCH_QUEUE_SERIAL);
     IOHIDUserDeviceRegisterSetReportBlock(wrapper->device,
         ^IOReturn(IOHIDReportType type, uint32_t reportID, const uint8_t *report, CFIndex length) {
             if (length < 0 || length > 513 || reportID > 255) return kIOReturnBadArgument;
