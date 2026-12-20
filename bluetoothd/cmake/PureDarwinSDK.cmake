@@ -11,6 +11,7 @@ option(BLUETOOTHD_PUREDARWIN_SDK "Adapt vendored Mach and XPC sources to PureDar
 #   import as optionals, the XPC error and type
 #   constants are cast macros Swift cannot import, and several creation functions
 #   return optionals;
+# - Foundation's Thread has no qualityOfService, which only tunes thread priority;
 # - libSystem does not export mach_port_guard and mach_port_unguard, so the guard
 #   calls become no-ops. Only misuse detection of a receive right is lost.
 # The functions below present them the way the sources use them, through a C
@@ -83,6 +84,7 @@ function(bluetoothd_adapt_swift_target target file_name)
         file(READ "${original}" text)
         string(REPLACE "import Darwin.Mach" "import Darwin\nimport PureDarwinShims" text "${text}")
         string(REPLACE "mach_task_self_" "pd_mach_task_self()" text "${text}")
+        string(REPLACE "thread.qualityOfService = .userInitiated" "// PureDarwin's Foundation Thread has no qualityOfService" text "${text}")
         if(text MATCHES "import XPC")
             string(REPLACE "import XPC" "import XPC\nimport PureDarwinShims" text "${text}")
             string(REGEX REPLACE "xpc_connection_(set_event_handler|resume|cancel|send_message_with_reply|send_message|get_euid|get_pid)\\(raw\\.object"
