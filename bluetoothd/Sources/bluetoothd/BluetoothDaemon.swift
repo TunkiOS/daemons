@@ -23,7 +23,7 @@ private actor ControllerBonds {
         if legacyAddress == nil || legacyAddress == address {
             store = try BondStore(path: directory.appendingPathComponent("bluetoothd-keys.json"), legacyPath: directory.appendingPathComponent("keys"))
             if legacyAddress == nil {
-                try Data(address.utf8).write(to: marker, options: .atomic)
+                try Data(address.utf8).write(to: marker, options: Data.WritingOptions.atomic)
                 legacyAddress = address
             }
         } else {
