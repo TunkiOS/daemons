@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Bluetooth
 @testable import BluetoothHost
 
 private actor FakeController: HCITransport {
@@ -167,4 +168,100 @@ private actor FakeController: HCITransport {
     #expect(LELinkUpdate.decode(subrate)?.update == .subrate(status: 0, factor: 2, latency: 3, continuation: 4, timeout: 200))
     let malformed = try HCIEvent(data: Data([0x3e, 3, 0x03, 0, 1]))
     #expect(LELinkUpdate.decode(malformed) == nil)
+}
+
+@Test func batteryProviderLifecycle() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: FakeController())),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    let provider = UUID(), observer = UUID(), otherProvider = UUID()
+    let peer = try BluetoothPeer("10:20:30:40:50:60")
+    let providerStream = await host.register(provider)
+    let observerStream = await host.register(observer)
+    var providerEvents = providerStream.makeAsyncIterator()
+    var observerEvents = observerStream.makeAsyncIterator()
+    _ = await providerEvents.next()
+    _ = await providerEvents.next()
+    _ = await observerEvents.next()
+    _ = await observerEvents.next()
+
+    await host.registerBatteryProvider(owner: provider)
+    await host.setBatteryCallback(owner: observer, enabled: true)
+    #expect(await host.batteryInfo(peer: peer).isEmpty)
+    guard case .refreshBatteryInfo? = await providerEvents.next() else {
+        Issue.record("Provider did not receive refresh request")
+        return
+    }
+    try await host.reportBattery(owner: provider, peer: peer, source: "headset", percentage: 70)
+    guard case .batteryInfoChanged(let identity, let readings)? = await observerEvents.next() else {
+        Issue.record("Observer did not receive battery update")
+        return
+    }
+    #expect(identity == peer && readings.map(\.percentage) == [70])
+
+    try await host.reportBattery(owner: otherProvider, peer: peer, source: "case", percentage: 50)
+    _ = await observerEvents.next()
+    await host.removeBatteryInfo(owner: otherProvider, peer: peer, source: "headset")
+    #expect(await host.batteryInfo(peer: peer).count == 2)
+    await host.removeBatteryInfo(owner: provider, peer: peer, source: "headset")
+    guard case .batteryInfoChanged(_, let remaining)? = await observerEvents.next() else {
+        Issue.record("Observer did not receive removal")
+        return
+    }
+    #expect(remaining.map(\.percentage) == [50])
+    await host.unregisterBatteryProvider(owner: otherProvider)
+    guard case .batteryInfoChanged(_, let empty)? = await observerEvents.next() else {
+        Issue.record("Observer did not receive provider removal")
+        return
+    }
+    #expect(empty.isEmpty)
+    await host.unregister(provider)
+    await host.unregister(observer)
+}
+
+@Test func adminPolicyPersistsAndBlocksSystemHID() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let path = directory.appendingPathComponent("policy.json")
+    let policy = try BluetoothAdminPolicy(path: path)
+    #expect(await policy.isAllowed(.bit16(0x1812)))
+    #expect(try await policy.setAllowedServices([.bit16(0x180f), .bit16(0x180f).bit128]))
+    #expect(await policy.allowedServices().count == 1)
+    let reloaded = try BluetoothAdminPolicy(path: path)
+    #expect(await reloaded.isAllowed(.bit16(0x180f)))
+    #expect(!(await reloaded.isAllowed(.bit16(0x1812))))
+
+    let fake = FakeController()
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: fake)),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")), policy: reloaded)
+    _ = try await host.open()
+    let owner = UUID()
+    let stream = await host.register(owner)
+    await host.setAdminCallback(owner: owner, enabled: true)
+    let peer = try BluetoothPeer("11:22:33:44:55:66")
+    let options = PairingOptions { _ in .reject }
+    await #expect(throws: BluetoothHostError.unauthorized) {
+        _ = try await host.pair(owner: owner, peer: peer, options: options, systemHID: true)
+    }
+    let report = Data([0x02, 1, 0, 0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 4, 3, 3, 0x12, 0x18, 0xd0])
+    await fake.enqueue(.event(Data([0x3e, UInt8(report.count)]) + report))
+    var observed = false
+    var iterator = stream.makeAsyncIterator()
+    while let event = await iterator.next() {
+        if case .devicePolicyEffectChanged(let identity, let effect) = event {
+            #expect(identity == peer && effect.affected)
+            #expect(effect.blockedServices == [.bit16(0x1812).bit128])
+            observed = true
+            break
+        }
+    }
+    #expect(observed)
+    #expect(await host.devicePolicyEffect(peer: peer)?.affected == true)
+    #expect(try await reloaded.setAllowedServices([]))
+    await host.applyAdminPolicy()
+    #expect(await host.devicePolicyEffect(peer: peer)?.affected == false)
+    #expect(await reloaded.allowedServices().isEmpty)
+    await host.unregister(owner)
+    await host.close()
 }
