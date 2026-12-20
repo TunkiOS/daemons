@@ -141,12 +141,40 @@ public struct LELink: Sendable, Equatable {
     }
 }
 
+/// Controller-reported changes to the current LE connection.
+public enum LELinkUpdate: Sendable, Equatable {
+    case parameters(status: UInt8, interval: UInt16, latency: UInt16, timeout: UInt16)
+    case phy(status: UInt8, tx: UInt8, rx: UInt8)
+    case dataLength(txOctets: UInt16, txTime: UInt16, rxOctets: UInt16, rxTime: UInt16)
+    case subrate(status: UInt8, factor: UInt16, latency: UInt16, continuation: UInt16, timeout: UInt16)
+
+    static func decode(_ event: HCIEvent) -> (handle: UInt16, update: LELinkUpdate)? {
+        guard event.code == 0x3e, let subevent = event.parameters.first else { return nil }
+        let data = event.parameters
+        switch subevent {
+        case 0x03 where data.count == 10:
+            return (data.uint16(at: 2) & 0x0fff, .parameters(status: data[1], interval: data.uint16(at: 4),
+                        latency: data.uint16(at: 6), timeout: data.uint16(at: 8)))
+        case 0x0c where data.count == 6:
+            return (data.uint16(at: 2) & 0x0fff, .phy(status: data[1], tx: data[4], rx: data[5]))
+        case 0x07 where data.count == 11:
+            return (data.uint16(at: 1) & 0x0fff, .dataLength(txOctets: data.uint16(at: 3), txTime: data.uint16(at: 5),
+                        rxOctets: data.uint16(at: 7), rxTime: data.uint16(at: 9)))
+        case 0x23 where data.count == 12:
+            return (data.uint16(at: 2) & 0x0fff, .subrate(status: data[1], factor: data.uint16(at: 4),
+                        latency: data.uint16(at: 6), continuation: data.uint16(at: 8), timeout: data.uint16(at: 10)))
+        default: return nil
+        }
+    }
+}
+
 /// Connection parameter and PHY updates, link events, and controller changes.
 public enum LEAdapterEvent: Sendable {
     case ready(LEControllerInfo)
     case advertisement(Advertisement)
     case connected(LELink)
     case disconnected(LELink, reason: UInt8)
+    case linkUpdated(LELink, LELinkUpdate)
     case l2cap(L2CAPPacket)
     case hci(HCIEvent)
     case unavailable(BluetoothHostError)
@@ -237,6 +265,7 @@ public actor LEAdapter {
             var leMask: UInt64 = 0x1f
             if version[0] >= 7 { leMask |= 0x7e0 }
             if version[0] >= 9 { leMask |= 0x3f800 }
+            if version[0] >= 12 { leMask |= 0x4_0000_0000 }
             _ = try await controller.command(opcode: 0x2001, parameters: Data(littleEndian: leMask))
             var setCount: UInt8 = 1
             var advertisingLength: UInt16 = 31
@@ -622,7 +651,17 @@ public actor LEAdapter {
             }
             if let event = try? HCIEvent(data: Data([0x3e, UInt8(data.count)]) + data) { emit(.hci(event)) }
         default:
-            if let event = try? HCIEvent(data: Data([0x3e, UInt8(data.count)]) + data) { emit(.hci(event)) }
+            if let event = try? HCIEvent(data: Data([0x3e, UInt8(data.count)]) + data) {
+                if let (handle, update) = LELinkUpdate.decode(event), var link = links[handle] {
+                    if case .parameters(0, let interval, let latency, let timeout) = update {
+                        link = LELink(identifier: link.identifier, handle: link.handle, peer: link.peer, central: link.central,
+                                      interval: interval, latency: latency, supervisionTimeout: timeout,
+                                      localAddress: link.localAddress, onAirPeer: link.onAirPeer)
+                        links[handle] = link
+                    }
+                    emit(.linkUpdated(link, update))
+                } else { emit(.hci(event)) }
+            }
         }
     }
 
