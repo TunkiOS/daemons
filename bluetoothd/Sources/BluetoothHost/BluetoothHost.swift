@@ -34,6 +34,10 @@ public enum BluetoothHostEvent: Sendable {
     case advertisingStopped(handle: UInt8, status: UInt8, completedEvents: UInt8)
     case suspended(Bool)
     case battery(BluetoothBatteryInfo)
+    case batteryInfoChanged(BluetoothPeer, [BluetoothBatteryInfo])
+    case refreshBatteryInfo
+    case allowedServicesChanged([BluetoothUUID])
+    case devicePolicyEffectChanged(BluetoothPeer, BluetoothDevicePolicyEffect)
 }
 
 /// Battery level reported by a peer or an authorized system provider.
@@ -79,6 +83,7 @@ public actor BluetoothHost {
     public let adapter: LEAdapter
     public let database: LocalGATTDatabase
     public let store: BondStore
+    public let policy: BluetoothAdminPolicy
     private let hidFactory: HIDDeviceFactory?
     private let systemOwner = UUID()
     private var info: LEControllerInfo?
@@ -106,15 +111,21 @@ public actor BluetoothHost {
     private let serviceChangedOwner = UUID()
     private var batteryHandles: [UUID: [UInt16: String]] = [:]
     private var batteryProviders: [UUID: [BluetoothBatteryInfo]] = [:]
+    private var batteryProviderCallbacks: Set<UUID> = []
+    private var batteryCallbacks: [UUID: Bool] = [:]
+    private var adminCallbacks: Set<UUID> = []
+    private var remoteServices: [BluetoothPeer: Set<BluetoothUUID>] = [:]
+    private var policyEffects: [BluetoothPeer: BluetoothDevicePolicyEffect] = [:]
     private var advertisingOwners: [UInt8: UUID] = [:]
     private var activePairingOwner: UUID?
     private var pairingOptions: PairingOptions?
     private var channelListeners: [UInt16: (owner: UUID, secure: Bool)] = [:]
     private var channels: [UUID: (owner: UUID, connection: UUID, channel: LECreditChannel)] = [:]
 
-    public init(adapter: LEAdapter, store: BondStore, hidFactory: HIDDeviceFactory? = nil) {
+    public init(adapter: LEAdapter, store: BondStore, policy: BluetoothAdminPolicy = BluetoothAdminPolicy(), hidFactory: HIDDeviceFactory? = nil) {
         self.adapter = adapter
         self.store = store
+        self.policy = policy
         self.hidFactory = hidFactory
         self.database = LocalGATTDatabase()
     }
@@ -185,7 +196,9 @@ public actor BluetoothHost {
         eventsByOwner.removeValue(forKey: owner)?.finish()
         scans.removeValue(forKey: owner)
         backgroundConnections.removeValue(forKey: owner)
-        batteryProviders.removeValue(forKey: owner)
+        batteryCallbacks.removeValue(forKey: owner)
+        adminCallbacks.remove(owner)
+        unregisterBatteryProvider(owner: owner)
         publishedServices = publishedServices.filter { $0.value != owner }
         if advertiseOwner == owner { try? await stopAdvertising(owner: owner) }
         for handle in advertisingOwners.keys.filter({ advertisingOwners[$0] == owner }) { try? await removeAdvertisingSet(owner: owner, handle: handle) }
@@ -302,6 +315,8 @@ public actor BluetoothHost {
         let client = try client(owner: owner, connection: connection)
         let services = try await client.services(primary: primary)
         guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.disconnected }
+        let identity = await store.bond(for: context.link.peer)?.peer ?? context.link.peer
+        await observeRemoteServices(peer: identity, services: services.map(\.uuid), replace: primary)
         if primary, let gatt = services.first(where: { $0.uuid.bit128 == BluetoothUUID.bit16(0x1801).bit128 }) {
             // Some peers require encryption before allowing this CCCD to be written.
             // Discovery remains available, and the next discovery retries observation.
@@ -373,7 +388,10 @@ public actor BluetoothHost {
     }
 
     public func pair(owner: UUID, peer: BluetoothPeer, options: PairingOptions, systemHID: Bool = false) async throws -> LELink {
-        if systemHID, !options.bonding { throw BluetoothHostError.invalidParameter }
+        if systemHID {
+            guard options.bonding else { throw BluetoothHostError.invalidParameter }
+            guard await policy.isAllowed(.bit16(0x1812)) else { throw BluetoothHostError.unauthorized }
+        }
         let link = try await connect(owner: owner, peer: peer, restoreSecurity: false)
         guard let context = connections[link.identifier] else { throw BluetoothHostError.disconnected }
         var needsCommit = false
@@ -741,6 +759,7 @@ public actor BluetoothHost {
                 readings.append(reading)
                 batteries[identity, default: [:]][source] = reading
                 batteryHandles[connection, default: [:]][characteristic.valueHandle] = source
+                notifyBatteryChange(peer: identity)
                 if characteristic.properties & 0x30 != 0 {
                     let descriptors = try await self.descriptors(owner: owner, connection: connection, characteristic: characteristic)
                     if let cccd = descriptors.first(where: { $0.uuid.bit128 == BluetoothUUID.bit16(0x2902).bit128 }) {
@@ -755,7 +774,45 @@ public actor BluetoothHost {
 
     public func batteryInfo(peer: BluetoothPeer) async -> [BluetoothBatteryInfo] {
         let identity = await store.bond(for: peer)?.peer ?? peer
-        return Array(batteries[identity, default: [:]].values) + batteryProviders.values.flatMap { $0.filter { $0.peer == identity } }
+        let readings = batteryReadings(peer: identity)
+        if readings.isEmpty { refreshBatteryProviders() }
+        return readings
+    }
+
+    private func batteryReadings(peer: BluetoothPeer) -> [BluetoothBatteryInfo] {
+        Array(batteries[peer, default: [:]].values) + batteryProviders.values.flatMap { $0.filter { $0.peer == peer } }
+    }
+
+    public func setBatteryCallback(owner: UUID, enabled: Bool) {
+        batteryCallbacks[owner] = enabled
+    }
+
+    public func registerBatteryProvider(owner: UUID) {
+        batteryProviderCallbacks.insert(owner)
+    }
+
+    public func unregisterBatteryProvider(owner: UUID) {
+        batteryProviderCallbacks.remove(owner)
+        let peers = Set((batteryProviders.removeValue(forKey: owner) ?? []).map(\.peer))
+        for peer in peers { notifyBatteryChange(peer: peer) }
+    }
+
+    public func refreshBatteryProviders() {
+        for owner in batteryProviderCallbacks { emit(.refreshBatteryInfo, to: owner) }
+    }
+
+    public func removeBatteryInfo(owner: UUID, peer: BluetoothPeer, source: String) async {
+        let identity = await store.bond(for: peer)?.peer ?? peer
+        guard let previous = batteryProviders[owner], previous.contains(where: { $0.peer == identity && $0.source == source }) else { return }
+        batteryProviders[owner]?.removeAll { $0.peer == identity && $0.source == source }
+        notifyBatteryChange(peer: identity)
+    }
+
+    private func notifyBatteryChange(peer: BluetoothPeer) {
+        let readings = batteryReadings(peer: peer)
+        for (owner, enabled) in batteryCallbacks where enabled {
+            emit(.batteryInfoChanged(peer, readings), to: owner)
+        }
     }
 
     public func reportBattery(owner: UUID, peer: BluetoothPeer, source: String, percentage: UInt8) async throws {
@@ -765,7 +822,8 @@ public actor BluetoothHost {
         batteryProviders[owner, default: []].removeAll { $0.peer == identity && $0.source == source }
         guard batteryProviders[owner, default: []].count < 128 else { throw BluetoothHostError.insufficientResources }
         batteryProviders[owner, default: []].append(reading)
-        broadcast(.battery(reading))
+        for owner in Array(eventsByOwner.keys) where batteryCallbacks[owner] == nil { emit(.battery(reading), to: owner) }
+        notifyBatteryChange(peer: identity)
     }
 
     private func value(_ id: UUID, update: GATTValueUpdate) async {
@@ -776,7 +834,8 @@ public actor BluetoothHost {
             let identity = await store.bond(for: context.link.peer)?.peer ?? context.link.peer
             let reading = BluetoothBatteryInfo(peer: identity, source: source, percentage: update.value[0])
             batteries[identity, default: [:]][source] = reading
-            for owner in context.owners { emit(.battery(reading), to: owner) }
+            for owner in context.owners where batteryCallbacks[owner] == nil { emit(.battery(reading), to: owner) }
+            notifyBatteryChange(peer: identity)
         }
         if await context.remoteSubscriptions.isServiceChanged(handle: update.handle) {
             await invalidateRemoteDatabase(id, subscriptions: context.remoteSubscriptions)
@@ -791,14 +850,63 @@ public actor BluetoothHost {
         }
     }
 
+    public func setAdminCallback(owner: UUID, enabled: Bool) {
+        if enabled { adminCallbacks.insert(owner) }
+        else { adminCallbacks.remove(owner) }
+    }
+
+    public func devicePolicyEffect(peer: BluetoothPeer) async -> BluetoothDevicePolicyEffect? {
+        let identity = await store.bond(for: peer)?.peer ?? peer
+        guard let services = remoteServices[identity] else { return nil }
+        return await policy.effect(services: services)
+    }
+
+    private func observeRemoteServices(peer: BluetoothPeer, services: [BluetoothUUID], replace: Bool = false) async {
+        if remoteServices[peer] == nil, remoteServices.count >= 512, let oldest = remoteServices.keys.first {
+            remoteServices.removeValue(forKey: oldest)
+            policyEffects.removeValue(forKey: oldest)
+        }
+        let next = Set(services.map(\.bit128))
+        if replace { remoteServices[peer] = next }
+        else { remoteServices[peer, default: []].formUnion(next) }
+        await updatePolicyEffect(peer: peer)
+    }
+
+    private func updatePolicyEffect(peer: BluetoothPeer) async {
+        guard let services = remoteServices[peer] else { return }
+        let effect = await policy.effect(services: services)
+        guard effect != policyEffects[peer] else { return }
+        policyEffects[peer] = effect
+        for owner in adminCallbacks { emit(.devicePolicyEffectChanged(peer, effect), to: owner) }
+    }
+
+    /// Apply a policy change to existing system profile leases and discovery.
+    public func applyAdminPolicy() async {
+        let services = await policy.allowedServices()
+        for owner in adminCallbacks { emit(.allowedServicesChanged(services), to: owner) }
+        if !(await policy.isAllowed(.bit16(0x1812))) {
+            for id in Array(connections.keys) {
+                guard var context = connections[id], let hid = context.hid else { continue }
+                context.hid = nil
+                connections[id] = context
+                await hid.close()
+                try? await disconnect(owner: systemOwner, connection: id)
+            }
+        }
+        try? await refreshHIDScan()
+        for peer in Array(remoteServices.keys) { await updatePolicyEffect(peer: peer) }
+    }
+
     private func refreshHIDScan() async throws {
         let bonds = await store.bonds()
-        hidScan = hidFactory != nil && bonds.contains { $0.systemHID == true }
+        let allowed = await policy.isAllowed(.bit16(0x1812))
+        hidScan = allowed && hidFactory != nil && bonds.contains { $0.systemHID == true }
         try await applyScan()
     }
 
     private func autoConnectHID(_ peer: BluetoothPeer, identity: BluetoothPeer) async {
         defer { connectingHID.remove(identity) }
+        guard await policy.isAllowed(.bit16(0x1812)) else { return }
         do {
             let link = try await connect(owner: systemOwner, peer: peer, restoreSecurity: false)
             guard let context = connections[link.identifier] else { return }
@@ -815,13 +923,18 @@ public actor BluetoothHost {
     }
 
     private func attachHID(_ id: UUID) async throws {
-        guard var context = connections[id], await context.security.security.encrypted, let hidFactory else { throw BluetoothHostError.unauthorized }
+        guard await policy.isAllowed(.bit16(0x1812)), var context = connections[id], await context.security.security.encrypted, let hidFactory else { throw BluetoothHostError.unauthorized }
         if context.hid != nil { return }
         let profile = HOGPProfile(peer: context.link.peer, client: context.client, factory: hidFactory, subscriptions: context.remoteSubscriptions, owner: systemOwner)
         do { try await profile.connect() }
         catch {
             await context.remoteSubscriptions.unsubscribe(owner: systemOwner)
             throw error
+        }
+        guard await policy.isAllowed(.bit16(0x1812)) else {
+            await profile.close()
+            await context.remoteSubscriptions.unsubscribe(owner: systemOwner)
+            throw BluetoothHostError.unauthorized
         }
         guard let current = connections[id] else { await profile.close(); throw BluetoothHostError.disconnected }
         context = current
@@ -840,6 +953,7 @@ public actor BluetoothHost {
             let advertisement = advertisingCache.process(received)
             let bond = await store.bond(for: advertisement.peer)
             let identity = bond?.peer ?? advertisement.peer
+            await observeRemoteServices(peer: identity, services: advertisement.serviceUUIDs)
             let key = AdvertisementCache.Key(advertisement)
             for owner in Array(scans.keys) {
                 guard var scan = scans[owner], scan.filter.matches(advertisement, identity: identity) else { continue }
