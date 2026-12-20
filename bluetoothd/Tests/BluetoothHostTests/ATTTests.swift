@@ -123,3 +123,50 @@ private actor SubscriptionWrites {
     #expect(await subscriptions.recipients(handle: handle).isEmpty)
     await clientBearer.close(); await serverBearer.close()
 }
+
+private actor RecordingHIDDevice: HIDDevice {
+    var reports: [Data] = []
+    var definition: HIDDeviceDefinition?
+    var closed = false
+
+    func configure(_ definition: HIDDeviceDefinition) { self.definition = definition }
+    func input(report: Data) async throws { reports.append(report) }
+    func close() async { closed = true }
+}
+
+@Test func hidProfileForwardsReportsAndSupportsAdministrativeAccess() async throws {
+    let local = try BluetoothPeer("01:02:03:04:05:06")
+    let remote = try BluetoothPeer("11:22:33:44:55:66")
+    let loopback = ATTLoopback()
+    let database = LocalGATTDatabase()
+    let map = Data([0x05, 0x01, 0x09, 0x06])
+    let registration = try await database.register(owner: UUID(), service: .init(uuid: .bit16(0x1812), characteristics: [
+        .init(uuid: .bit16(0x2a4b), properties: 2, permissions: 1, value: map),
+        .init(uuid: .bit16(0x2a4d), properties: 0x12, permissions: 1, value: Data([1]),
+              descriptors: [.init(uuid: .bit16(0x2908), value: Data([1, 1]))]),
+        .init(uuid: .bit16(0x2a4d), properties: 0x0a, permissions: 3, value: Data([2]),
+              descriptors: [.init(uuid: .bit16(0x2908), value: Data([2, 2]))])
+    ]))
+    let a = ATTBearer(peer: remote, database: LocalGATTDatabase(), transmit: { await loopback.toServer($0) }, terminate: {})
+    let b = ATTBearer(peer: local, database: database, transmit: { await loopback.toClient($0) }, terminate: {})
+    await loopback.install(client: a, server: b)
+    let recorder = RecordingHIDDevice()
+    let profile = HOGPProfile(peer: remote, client: HostGATTClient(bearer: a)) { definition, _ in
+        await recorder.configure(definition)
+        return recorder
+    }
+    try await profile.connect()
+    #expect(await recorder.definition?.reportMap == map)
+    try await profile.value(.init(handle: registration.characteristics[1], value: Data([0x12]), indication: false))
+    #expect(await recorder.reports == [Data([1, 0x12])])
+    #expect(try await profile.readReport(service: 0, type: 2, id: 2) == Data([2]))
+    try await profile.writeReport(service: 0, type: 2, id: 2, value: Data([7, 8]))
+    #expect(try await profile.readReport(service: 0, type: 2, id: 2) == Data([7, 8]))
+    await #expect(throws: BluetoothHostError.unsupported) {
+        try await profile.writeReport(service: 0, type: 1, id: 1, value: Data([9]))
+    }
+    await profile.close()
+    #expect(await recorder.closed)
+    await a.close()
+    await b.close()
+}
