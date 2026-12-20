@@ -18,9 +18,9 @@ CMake supports `BLUETOOTHD_SWIFT_TARGET`, `BLUETOOTHD_SWIFT_SDK`, `BLUETOOTHD_SD
 
 ## LE host interfaces
 
-- GATT clients discover primary and secondary services, included services, characteristics and descriptors by handle, with reads, offsets, writes, reliable writes, signed writes and notifications and indications.
+- GATT clients discover primary and secondary services, included services, characteristics and descriptors by handle, with reads, offsets, writes, reliable writes, signed writes and notifications and indications. Remote CCCD writes aggregate per-session subscriptions; discover the CCCD before subscribing.
 - GATT servers publish services with descriptors, permissions and dynamic read/write callbacks. Local database changes signal Service Changed. The host also implements LE credit-based L2CAP channels and Enhanced ATT.
-- The host supports scanning, connection control, legacy and controller-supported extended and periodic advertising, privacy, MTU, PHY and data length negotiation.
+- The adapter registry tracks USB controllers by address, supports default selection, independent per-controller bonding, administrative enable/disable and hotplug. The host supports scanning, connection control, legacy and controller-supported extended and periodic advertising, privacy, MTU, PHY and data length negotiation.
 - SMP supports LE legacy pairing, LE Secure Connections, passkeys, numeric comparison, bonding, key distribution and encrypted reconnect. Bonds are stored privately in `/var/db/bluetooth/bluetoothd-keys.json`, with import from the previous daemon's `keys` file.
 - System LE HID devices use the HID over GATT profile and the Darwin HID user device interface. The legacy `btutil status`, `scan`, `pair`, `remove` and `list` commands are retained. Administrative requests require root.
 
@@ -28,4 +28,4 @@ The `BluetoothIPC` Swift product defines the versioned native XPC interface, inc
 
 ## Validation
 
-The test suite exercises simulated HCI transport, protocol framing, interoperating ATT peers, GATT procedures, cryptographic vectors and SMP exchanges without using the host machine's Bluetooth controller. System-image integration, real controller testing, bonded HID reconnect across reboot, third-party GATT interoperability and the full adapter management and policy surface remain acceptance requirements for deployment. Bluetooth Classic and LE Audio are deferred to Phase 2.
+The test suite exercises simulated HCI transport, protocol framing, interoperating ATT peers, GATT procedures, cryptographic vectors and SMP exchanges without using the host machine's Bluetooth controller. System-image integration, real controller testing, bonded HID reconnect across reboot, third-party GATT interoperability and the remaining LE administration, observability and policy surface remain acceptance requirements for deployment. Bluetooth Classic and LE Audio are deferred to Phase 2.
