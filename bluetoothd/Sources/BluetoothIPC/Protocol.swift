@@ -410,11 +410,15 @@ public struct IPCRemoteDeviceInfo: Codable, Sendable, Equatable {
     public let connected: Bool
     /// A connection procedure is pending and no link exists yet.
     public let connecting: Bool
+    /// Address type of the peer: `public` or `random`.
+    public let addressType: String
+    /// Transport of the device. This LE-only host reports `le`.
+    public let deviceType: String
     public let systemHID: Bool
     public let wakeAllowed: Bool
 
     public init(peer: String, name: String?, alias: String?, appearance: UInt16?, identifier: IPCPnPIdentifier?,
-                rssi: Int8?, services: [String], bonded: Bool, connected: Bool, connecting: Bool = false, systemHID: Bool, wakeAllowed: Bool) {
+                rssi: Int8?, services: [String], bonded: Bool, connected: Bool, connecting: Bool = false, addressType: String = "public", deviceType: String = "le", systemHID: Bool, wakeAllowed: Bool) {
         self.peer = peer
         self.name = name
         self.alias = alias
@@ -425,6 +429,8 @@ public struct IPCRemoteDeviceInfo: Codable, Sendable, Equatable {
         self.bonded = bonded
         self.connected = connected
         self.connecting = connecting
+        self.addressType = addressType
+        self.deviceType = deviceType
         self.systemHID = systemHID
         self.wakeAllowed = wakeAllowed
     }
@@ -442,6 +448,8 @@ public struct IPCRemoteDeviceInfo: Codable, Sendable, Equatable {
         connected = try values.decode(Bool.self, forKey: .connected)
         // Clients built before the connecting state existed omit this key.
         connecting = try values.decodeIfPresent(Bool.self, forKey: .connecting) ?? false
+        addressType = try values.decodeIfPresent(String.self, forKey: .addressType) ?? "public"
+        deviceType = try values.decodeIfPresent(String.self, forKey: .deviceType) ?? "le"
         systemHID = try values.decode(Bool.self, forKey: .systemHID)
         wakeAllowed = try values.decode(Bool.self, forKey: .wakeAllowed)
     }
