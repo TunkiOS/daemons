@@ -1,21 +1,69 @@
 # Adjustments for building the vendored Swift dependencies against PureDarwin's
 # SDK. Native macOS builds keep the upstream sources unchanged.
-option(BLUETOOTHD_PUREDARWIN_SDK "Adapt vendored Mach sources to PureDarwin's SDK" ${CMAKE_CROSSCOMPILING})
+option(BLUETOOTHD_PUREDARWIN_SDK "Adapt vendored Mach and XPC sources to PureDarwin's SDK" ${CMAKE_CROSSCOMPILING})
 
-# bluetoothd_adapt_swift_target(<target> <file name>)
-#
-# PureDarwin's differences from the Apple SDK:
+# PureDarwin's SDK differs from Apple's in ways the vendored sources do not expect:
 # - the Darwin module has one submodule per header and no Darwin.Mach, while the
 #   umbrella module exports the same declarations;
 # - C globals such as mach_task_self_ are shared mutable state in Swift 6, and the
-#   vendored sources are written for the Swift 5 language mode;
+#   task port macro is not importable;
+# - XPC connections and endpoints are distinct object types, the XPC error and type
+#   constants are cast macros Swift cannot import, and several creation functions
+#   return optionals;
 # - libSystem does not export mach_port_guard and mach_port_unguard, so the guard
 #   calls become no-ops. Only misuse detection of a receive right is lost.
+# The functions below present them the way the sources use them, through a C
+# module of inline wrappers that is generated into the build directory.
+set(BLUETOOTHD_SHIM_DIRECTORY "${CMAKE_BINARY_DIR}/patched/PureDarwinShims")
+
+function(bluetoothd_write_shims)
+    file(MAKE_DIRECTORY "${BLUETOOTHD_SHIM_DIRECTORY}")
+    file(WRITE "${BLUETOOTHD_SHIM_DIRECTORY}/module.modulemap" "module PureDarwinShims {
+    header \"PureDarwinShims.h\"
+    export *
+}
+")
+    file(WRITE "${BLUETOOTHD_SHIM_DIRECTORY}/PureDarwinShims.h" "#ifndef PURE_DARWIN_SHIMS_H
+#define PURE_DARWIN_SHIMS_H
+
+#include <dispatch/dispatch.h>
+#include <mach/mach.h>
+#include <xpc/xpc.h>
+
+static inline mach_port_t pd_mach_task_self(void) { return mach_task_self(); }
+
+static inline xpc_connection_t _Nonnull pd_xpc_connection(xpc_object_t _Nonnull object) { return (xpc_connection_t)object; }
+static inline xpc_endpoint_t _Nonnull pd_xpc_endpoint(xpc_object_t _Nonnull object) { return (xpc_endpoint_t)object; }
+
+static inline xpc_connection_t _Nonnull pd_xpc_connection_create(const char *_Nullable name, dispatch_queue_t _Nullable queue) {
+    return xpc_connection_create(name, queue);
+}
+static inline xpc_connection_t _Nonnull pd_xpc_connection_create_mach_service(const char *_Nonnull name, dispatch_queue_t _Nullable queue, uint64_t flags) {
+    return xpc_connection_create_mach_service(name, queue, flags);
+}
+static inline xpc_connection_t _Nonnull pd_xpc_connection_create_from_endpoint(xpc_object_t _Nonnull endpoint) {
+    return xpc_connection_create_from_endpoint((xpc_endpoint_t)endpoint);
+}
+static inline xpc_endpoint_t _Nonnull pd_xpc_endpoint_create(xpc_object_t _Nonnull connection) {
+    return xpc_endpoint_create((xpc_connection_t)connection);
+}
+
+static inline xpc_object_t _Nonnull pd_xpc_error_connection_invalid(void) { return XPC_ERROR_CONNECTION_INVALID; }
+static inline xpc_object_t _Nonnull pd_xpc_error_connection_interrupted(void) { return XPC_ERROR_CONNECTION_INTERRUPTED; }
+static inline xpc_type_t _Nonnull pd_xpc_type_connection(void) { return XPC_TYPE_CONNECTION; }
+
+#endif
+")
+endfunction()
+
+# bluetoothd_adapt_swift_target(<target> <file name>)
 function(bluetoothd_adapt_swift_target target file_name)
     if(NOT BLUETOOTHD_PUREDARWIN_SDK)
         return()
     endif()
-    set_target_properties(${target} PROPERTIES Swift_LANGUAGE_VERSION 5)
+    bluetoothd_write_shims()
+    # Dependent modules see the shim module through the inlinable code that uses it.
+    target_include_directories(${target} PUBLIC "${BLUETOOTHD_SHIM_DIRECTORY}")
     get_target_property(directory ${target} SOURCE_DIR)
     get_target_property(sources ${target} SOURCES)
     set(adapted "")
@@ -29,7 +77,21 @@ function(bluetoothd_adapt_swift_target target file_name)
         set(replacement "${CMAKE_BINARY_DIR}/patched/${target}/${file_name}")
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
         file(READ "${original}" text)
-        string(REPLACE "import Darwin.Mach" "import Darwin" text "${text}")
+        string(REPLACE "import Darwin.Mach" "import Darwin\nimport PureDarwinShims" text "${text}")
+        string(REPLACE "mach_task_self_" "pd_mach_task_self()" text "${text}")
+        if(text MATCHES "import XPC")
+            string(REPLACE "import XPC" "import XPC\nimport PureDarwinShims" text "${text}")
+            string(REGEX REPLACE "xpc_connection_(set_event_handler|resume|cancel|send_message_with_reply|send_message|get_euid|get_pid)\\(raw\\.object"
+                "xpc_connection_\\1(pd_xpc_connection(raw.object)" text "${text}")
+            string(REGEX REPLACE "xpc_connection_create_from_endpoint\\(endpoint\\.raw\\.object\\)"
+                "pd_xpc_connection_create_from_endpoint(endpoint.raw.object)" text "${text}")
+            string(REPLACE "xpc_connection_create_mach_service(" "pd_xpc_connection_create_mach_service(" text "${text}")
+            string(REPLACE "xpc_connection_create(nil" "pd_xpc_connection_create(nil" text "${text}")
+            string(REPLACE "xpc_endpoint_create(raw.object)" "pd_xpc_endpoint_create(raw.object)" text "${text}")
+            string(REPLACE "XPC_ERROR_CONNECTION_INVALID" "pd_xpc_error_connection_invalid()" text "${text}")
+            string(REPLACE "XPC_ERROR_CONNECTION_INTERRUPTED" "pd_xpc_error_connection_interrupted()" text "${text}")
+            string(REPLACE "XPC_TYPE_CONNECTION" "pd_xpc_type_connection()" text "${text}")
+        endif()
         if(text MATCHES "mach_port_guard\\(")
             string(REPLACE "mach_port_unguard(" "pureDarwinMachPortUnguard(" text "${text}")
             string(REPLACE "mach_port_guard(" "pureDarwinMachPortGuard(" text "${text}")
