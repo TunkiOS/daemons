@@ -33,7 +33,7 @@
         {"method": "GetDefaultAdapter", "phase": 1, "status": "present", "native": "listAdapters"},
         {"method": "SetDesiredDefaultAdapter", "phase": 1, "status": "present", "native": "setDefaultAdapter"},
         {"method": "GetFlossApiVersion", "phase": 1, "status": "present", "native": "BluetoothService.version"},
-        {"method": "SetTabletMode", "phase": 1, "status": "missing"}
+        {"method": "SetTabletMode", "phase": 1, "status": "partial", "native": "setTabletMode and getTabletMode; host suppresses HID input when suspended and releases HID-only links; hardware remote wake requires driver power management verification"}
       ],
       "host_test_examples": [
         "registryKeepsStableAdapterSelectionAcrossReplug"
@@ -173,7 +173,9 @@
         "hidProfileForwardsReportsAndSupportsAdministrativeAccess",
         "remoteDiscoveryFreshnessClearsUnbondedDevices",
         "connectionObserverReceivesPhysicalLinkAndFailureEvents",
-        "manualHIDDisconnectPausesAutomaticReconnect"
+        "manualHIDDisconnectPausesAutomaticReconnect",
+        "clearServicesRemovesOnlyTheRequestingOwnersDatabase",
+        "fixedATTMTUChangesReachBothPeers"
       ]
     },
     "org.chromium.bluetooth.SocketManagerCallback": {
@@ -299,7 +301,7 @@
         {"method": "OnDescriptorWriteRequest", "phase": 1, "status": "present", "native": "serverWrite"},
         {"method": "OnExecuteWrite", "phase": 1, "status": "present", "native": "serverWrite prepared"},
         {"method": "OnNotificationSent", "phase": 1, "status": "present", "native": "notify response"},
-        {"method": "OnMtuChanged", "phase": 1, "status": "partial", "native": "exchangeMTU response; no unsolicited server MTU event"},
+        {"method": "OnMtuChanged", "phase": 1, "status": "present", "native": "mtuChanged event after fixed ATT MTU negotiation; PAL updates central and peripheral limits"},
         {"method": "OnPhyUpdate", "phase": 1, "status": "present", "native": "linkUpdated.phy"},
         {"method": "OnPhyRead", "phase": 1, "status": "present", "native": "readPHY response"},
         {"method": "OnConnectionUpdated", "phase": 1, "status": "present", "native": "linkUpdated.parameters"},
@@ -395,7 +397,7 @@
         {"method": "ServerDisconnect", "phase": 1, "status": "present", "native": "disconnect"},
         {"method": "AddService", "phase": 1, "status": "present", "native": "publish"},
         {"method": "RemoveService", "phase": 1, "status": "present", "native": "unpublish"},
-        {"method": "ClearServices", "phase": 1, "status": "partial", "native": "unpublish per handle or close session"},
+        {"method": "ClearServices", "phase": 1, "status": "present", "native": "clearServices removes all services owned by the XPC session"},
         {"method": "SendResponse", "phase": 1, "status": "present", "native": "respond"},
         {"method": "SendNotification", "phase": 1, "status": "present", "native": "notify"},
         {"method": "ServerSetPreferredPhy", "phase": 1, "status": "present", "native": "setPHY"},
