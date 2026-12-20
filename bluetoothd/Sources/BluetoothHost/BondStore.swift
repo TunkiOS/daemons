@@ -240,8 +240,8 @@ public actor BondStore {
             if errno == ENOENT { return nil }
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        defer { try? file.close() }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        defer { _ = Darwin.close(descriptor) }
         var metadata = stat()
         guard fstat(descriptor, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG,
               metadata.st_uid == geteuid(), metadata.st_mode & 0o077 == 0, metadata.st_size <= 1_048_576 else { throw BluetoothHostError.unauthorized }
@@ -257,8 +257,8 @@ public actor BondStore {
         let temporary = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
         let descriptor = Darwin.open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        defer { try? file.close(); _ = Darwin.unlink(temporary.path) }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
+        defer { _ = Darwin.close(descriptor); _ = Darwin.unlink(temporary.path) }
         try file.write(contentsOf: JSONEncoder().encode(document))
         guard fsync(descriptor) == 0, Darwin.rename(temporary.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let parent = Darwin.open(directory.path, O_RDONLY | O_CLOEXEC)
