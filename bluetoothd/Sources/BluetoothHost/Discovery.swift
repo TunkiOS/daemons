@@ -89,3 +89,84 @@ struct AdvertisementCache: Sendable {
 
     mutating func clear() { advertising.removeAll(); responses.removeAll(); order.removeAll() }
 }
+
+/// Match bytes at an offset within a single advertising data element.
+public struct LEAdvertisementPattern: Sendable {
+    public let type: UInt8
+    public let offset: UInt8
+    public let content: Data
+
+    public init(type: UInt8, offset: UInt8, content: Data) throws {
+        guard !content.isEmpty, Int(offset) + content.count <= 254 else { throw BluetoothHostError.invalidParameter }
+        self.type = type
+        self.offset = offset
+        self.content = content
+    }
+
+    func matches(_ element: AdvertisementElement) -> Bool {
+        let start = Int(offset)
+        return element.type == type && element.value.count >= start + content.count &&
+            element.value.dropFirst(start).prefix(content.count).elementsEqual(content)
+    }
+}
+
+/// A software monitor with independent RSSI thresholds and disappearance timeouts.
+struct AdvertisementMonitor: Sendable {
+    struct Observation: Sendable {
+        var report: Advertisement
+        var deadline: ContinuousClock.Instant
+        var sampledAt: ContinuousClock.Instant
+    }
+
+    let filter: LEScanFilter
+    let patterns: [LEAdvertisementPattern]
+    let highThreshold: Int8
+    let lowThreshold: Int8
+    let timeout: Duration
+    let samplingPeriod: Duration
+    var observations: [AdvertisementCache.Key: Observation] = [:]
+
+    init(filter: LEScanFilter, patterns: [LEAdvertisementPattern], highThreshold: Int8,
+         lowThreshold: Int8, timeout: UInt8, samplingPeriod: UInt8) throws {
+        guard highThreshold >= lowThreshold, highThreshold <= 20, lowThreshold >= -127,
+              timeout > 0, patterns.count <= 32 else { throw BluetoothHostError.invalidParameter }
+        self.filter = filter
+        self.patterns = patterns
+        self.highThreshold = highThreshold
+        self.lowThreshold = lowThreshold
+        self.timeout = .seconds(timeout)
+        self.samplingPeriod = .milliseconds(samplingPeriod)
+    }
+
+    mutating func observe(_ report: Advertisement, identity: BluetoothPeer, now: ContinuousClock.Instant) -> Bool {
+        guard let rssi = report.rssi, filter.matches(report, identity: identity) else { return false }
+        if !patterns.isEmpty {
+            guard let elements = try? AdvertisementElement.decode(report.data),
+                  patterns.contains(where: { pattern in elements.contains(where: pattern.matches) }) else { return false }
+        }
+        let key = AdvertisementCache.Key(report)
+        if var previous = observations[key] {
+            guard previous.sampledAt.duration(to: now) >= samplingPeriod else { return false }
+            previous.report = report
+            previous.sampledAt = now
+            if rssi > lowThreshold { previous.deadline = now.advanced(by: timeout) }
+            observations[key] = previous
+            return false
+        }
+        guard rssi >= highThreshold, observations.count < 128 else { return false }
+        observations[key] = Observation(report: report, deadline: now.advanced(by: timeout), sampledAt: now)
+        return true
+    }
+
+    mutating func expire(now: ContinuousClock.Instant) -> [Advertisement] {
+        let expired = observations.filter { $0.value.deadline <= now }
+        for key in expired.keys { observations.removeValue(forKey: key) }
+        return expired.values.map(\.report)
+    }
+
+    mutating func resume(now: ContinuousClock.Instant) {
+        for key in observations.keys {
+            observations[key]?.deadline = now.advanced(by: timeout)
+        }
+    }
+}
