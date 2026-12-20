@@ -265,3 +265,66 @@ private actor FakeController: HCITransport {
     await host.unregister(owner)
     await host.close()
 }
+
+@Test func advertisementMonitorHysteresisAndExpiry() throws {
+    let peer = try BluetoothPeer("11:22:33:44:55:66")
+    let pattern = try LEAdvertisementPattern(type: 0xff, offset: 2, content: Data([0xAB]))
+    var monitor = try AdvertisementMonitor(filter: LEScanFilter(), patterns: [pattern],
+                                           highThreshold: -60, lowThreshold: -80, timeout: 2, samplingPeriod: 100)
+    let now = ContinuousClock.now
+    func report(_ rssi: Int8, pattern: UInt8 = 0xab) -> Advertisement {
+        Advertisement(peer: peer, eventType: 0, rssi: rssi, data: Data([4, 0xff, 0x4c, 0, pattern]))
+    }
+    let mismatched = monitor.observe(report(-50, pattern: 0xcd), identity: peer, now: now)
+    let belowHigh = monitor.observe(report(-65), identity: peer, now: now)
+    let found = monitor.observe(report(-55), identity: peer, now: now)
+    let retained = monitor.observe(report(-75), identity: peer, now: now.advanced(by: .seconds(1)))
+    let belowLow = monitor.observe(report(-90), identity: peer, now: now.advanced(by: .seconds(2)))
+    #expect(!mismatched && !belowHigh && found && !retained && !belowLow)
+    let beforeTimeout = monitor.expire(now: now.advanced(by: .milliseconds(2999)))
+    let expired = monitor.expire(now: now.advanced(by: .seconds(3)))
+    #expect(beforeTimeout.isEmpty && expired == [report(-90)])
+    let rediscovered = monitor.observe(report(-55), identity: peer, now: now.advanced(by: .seconds(4)))
+    #expect(rediscovered)
+    monitor.resume(now: now.advanced(by: .seconds(20)))
+    let afterResume = monitor.expire(now: now.advanced(by: .seconds(21)))
+    let expiredAfterResume = monitor.expire(now: now.advanced(by: .seconds(22)))
+    #expect(afterResume.isEmpty && expiredAfterResume == [report(-55)])
+}
+
+@Test func advertisementMonitorOwnsIndependentScanLease() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fake = FakeController()
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: fake)),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    _ = try await host.open()
+    let first = UUID(), second = UUID()
+    let filter = try LEScanFilter()
+    let id = try await host.startAdvertisementMonitor(owner: first, filter: filter, patterns: [], active: true,
+                                                      highThreshold: -60, lowThreshold: -80, timeout: 2, samplingPeriod: 0)
+    let stream = await host.register(first)
+    let other = try await host.startAdvertisementMonitor(owner: second, filter: filter, patterns: [], active: true,
+                                                         highThreshold: -30, lowThreshold: -60, timeout: 2, samplingPeriod: 0)
+    await #expect(throws: BluetoothHostError.invalidHandle) {
+        try await host.stopAdvertisementMonitor(owner: second, id: id)
+    }
+    let report = Data([0x02, 1, 0, 0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 4, 3, 3, 0x12, 0x18, 0xd0])
+    await fake.enqueue(.event(Data([0x3e, UInt8(report.count)]) + report))
+    var iterator = stream.makeAsyncIterator()
+    while let event = await iterator.next() {
+        if case .advertisementFound(let monitor, let advertisement) = event {
+            #expect(monitor == id && advertisement.rssi == -48)
+            break
+        }
+    }
+    try await host.stopAdvertisementMonitor(owner: first, id: id)
+    try await host.stopAdvertisementMonitor(owner: second, id: other)
+    let commands = await fake.packets.compactMap { packet -> Data? in
+        if case .command(let bytes) = packet, bytes.uint16(at: 0) == 0x200c { return bytes }
+        return nil
+    }
+    #expect(commands.map { $0[3] } == [1, 0])
+    await host.unregister(first)
+    await host.close()
+}
