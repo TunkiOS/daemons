@@ -488,7 +488,9 @@ public actor BluetoothHost {
     public func disconnect(owner: UUID, connection: UUID) async throws {
         guard var context = connections[connection], context.owners.remove(owner) != nil else { throw BluetoothHostError.invalidHandle }
         connections[connection] = context
-        if context.owners.isEmpty, context.link.central { try await adapter.disconnect(context.link) }
+        await context.client.abandonReliableWrite(owner: owner)
+        guard let current = connections[connection] else { return }
+        if current.owners.isEmpty, current.link.central { try await adapter.disconnect(context.link) }
         else { await context.remoteSubscriptions.unsubscribe(owner: owner) }
     }
 
@@ -547,6 +549,31 @@ public actor BluetoothHost {
             try await context.remoteSubscriptions.subscribe(owner: owner, descriptor: handle, configuration: value.uint16(at: 0))
         } else { try await client(owner: owner, connection: connection).write(handle: handle, value: value, withResponse: withResponse, offset: offset) }
     }
+
+    /// Start an owner-scoped reliable write on the fixed ATT bearer.
+    public func beginReliableWrite(owner: UUID, connection: UUID) async throws {
+        guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.unauthorized }
+        try await context.client.beginReliableWrite(owner: owner)
+        guard connections[connection]?.owners.contains(owner) == true else {
+            await context.client.abandonReliableWrite(owner: owner)
+            throw BluetoothHostError.disconnected
+        }
+    }
+
+    /// Prepare a value within the owner's existing reliable write.
+    public func prepareReliableWrite(owner: UUID, connection: UUID, write: RemoteGATTWrite) async throws {
+        guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.unauthorized }
+        try await context.client.prepareReliableWrite(owner: owner, write: write)
+    }
+
+    /// Execute or cancel the owner's fixed-bearer reliable write.
+    public func endReliableWrite(owner: UUID, connection: UUID, execute: Bool) async throws {
+        guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.unauthorized }
+        try await context.client.endReliableWrite(owner: owner, execute: execute)
+    }
+
+    /// Whether scanning is suspended by the system power policy.
+    public func scanSuspended() -> Bool { suspended }
 
     public func exchangeMTU(owner: UUID, connection: UUID) async throws -> UInt16 {
         guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.unauthorized }
