@@ -270,12 +270,27 @@ public actor HCIController {
         case .event: diagnostics.eventsReceived &+= 1
         case .acl:
             if incoming { diagnostics.aclReceived &+= 1 } else { diagnostics.aclSent &+= 1 }
-        case .overflow: diagnostics.overflows &+= 1
+        case .overflow:
+            diagnostics.overflows &+= 1
+            BluetoothLogging.shared.log(.warning, "HCI transport overflow")
         case .gone: break
+        }
+        if BluetoothLogging.shared.level == .debug {
+            let direction = incoming ? "RX" : "TX"
+            switch packet {
+            case .command(let bytes):
+                BluetoothLogging.shared.log(.debug, "HCI \(direction) command \(bytes.count >= 2 ? String(bytes.uint16(at: 0), radix: 16) : "invalid"), \(bytes.count) bytes")
+            case .event(let bytes):
+                BluetoothLogging.shared.log(.debug, "HCI \(direction) event \(bytes.first.map { String($0, radix: 16) } ?? "invalid"), \(bytes.count) bytes")
+            case .acl(let bytes):
+                BluetoothLogging.shared.log(.debug, "HCI \(direction) ACL, \(bytes.count) bytes")
+            case .gone: BluetoothLogging.shared.log(.debug, "HCI transport removed")
+            case .overflow: break
+            }
         }
         if let trace {
             do { if try !trace.append(packet, incoming: incoming) { self.trace = nil; diagnostics.tracePath = nil } }
-            catch { self.trace = nil; diagnostics.tracePath = nil; print("Bluetooth packet capture ended: \(error)") }
+            catch { self.trace = nil; diagnostics.tracePath = nil; BluetoothLogging.shared.log(.error, "Bluetooth packet capture ended: \(error)") }
         }
     }
 
