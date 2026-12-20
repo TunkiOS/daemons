@@ -143,6 +143,19 @@ public struct IPCScanFilter: Codable, Equatable, Sendable {
     }
 }
 
+/// Match bytes at a given offset in an advertising data element.
+public struct IPCAdvertisementPattern: Codable, Equatable, Sendable {
+    public let type: UInt8
+    public let offset: UInt8
+    public let content: Data
+
+    public init(type: UInt8, offset: UInt8, content: Data) {
+        self.type = type
+        self.offset = offset
+        self.content = content
+    }
+}
+
 /// Operations available through the versioned native XPC service.
 public enum IPCRequest: Codable, Sendable, Equatable {
     case status
@@ -153,6 +166,9 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case startScan(services: [String], duplicates: Bool)
     case filteredScan(filter: IPCScanFilter, active: Bool, duplicates: Bool)
     case stopScan
+    case startAdvertisementMonitor(filter: IPCScanFilter, patterns: [IPCAdvertisementPattern], active: Bool,
+                                   highThreshold: Int8, lowThreshold: Int8, timeout: UInt8, samplingPeriod: UInt8)
+    case stopAdvertisementMonitor(id: UUID)
     case connect(peer: String)
     case startBackgroundConnection(peer: String)
     case stopBackgroundConnection(peer: String)
@@ -238,6 +254,7 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case registration(IPCRegistration)
     case channel(UUID)
     case advertisingSet(UInt8)
+    case advertisementMonitor(UUID)
     case phy(tx: UInt8, rx: UInt8)
     case enhancedBearers(Int)
     case batteries([IPCBatteryInfo])
@@ -260,6 +277,8 @@ public enum IPCEvent: Codable, Sendable, Equatable {
     case adapter(IPCAdapter?)
     case adapters([IPCManagedAdapter])
     case advertisement(peer: String, data: Data, rssi: Int8?, name: String?, eventType: UInt16, sid: UInt8?)
+    case advertisementFound(id: UUID, peer: String, data: Data, rssi: Int8?, name: String?, eventType: UInt16, sid: UInt8?)
+    case advertisementLost(id: UUID, peer: String, data: Data, rssi: Int8?, name: String?, eventType: UInt16, sid: UInt8?)
     case connected(IPCLink)
     case disconnected(connection: UUID, reason: UInt8)
     case linkUpdated(connection: UUID, update: IPCLinkUpdate)
