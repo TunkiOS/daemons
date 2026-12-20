@@ -83,6 +83,7 @@ else()
     add_subdirectory("${socket_source}/Sources" "${CMAKE_BINARY_DIR}/deps/socket" EXCLUDE_FROM_ALL)
     target_include_directories(Socket PUBLIC "${socket_source}/Sources/CSocket/include")
     bluetoothd_adapt_swift_target(Socket MachMessagePort.swift)
+    bluetoothd_adapt_swift_target(Socket XPCConnection.swift)
 
     # Use the pinned ASN.1 tree for SwiftCrypto's CMake FetchContent declaration.
     FetchContent_Declare(ASN1 SOURCE_DIR "${asn1_source}" EXCLUDE_FROM_ALL)
