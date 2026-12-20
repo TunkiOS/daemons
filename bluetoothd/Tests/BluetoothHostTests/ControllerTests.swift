@@ -11,11 +11,13 @@ private actor FakeController: HCITransport {
     var opened = false
     var extended = false
     var privacy = false
+    var connectionStatus: UInt8 = 0
     let identifier: UInt64
     let address: Data
     init(identifier: UInt64 = 42, address: Data = Data([6, 5, 4, 3, 2, 1])) { self.identifier = identifier; self.address = address }
     func useExtendedAdvertising(_ enabled: Bool) { extended = enabled }
     func usePrivacy(_ enabled: Bool) { privacy = enabled }
+    func setConnectionStatus(_ status: UInt8) { connectionStatus = status }
     func open() async throws -> HCITransportInfo { opened = true; return .init(identifier: identifier, vendor: 1, product: 2, release: 3) }
     func receive() async throws -> HCIPacket {
         if !input.isEmpty { return input.removeFirst() }
@@ -38,7 +40,7 @@ private actor FakeController: HCITransport {
             case 0x203b: result = Data([4])
             case 0x200d, 0x2043:
                 enqueue(.event(Data([0x0f, 4, 0, 1]) + Data(littleEndian: opcode)))
-                let parameters = Data([1, 0, 1, 0, 0, 0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 6, 0, 0, 0, 0xf4, 1, 0])
+                let parameters = Data([1, connectionStatus, 1, 0, 0, 0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 6, 0, 0, 0, 0xf4, 1, 0])
                 enqueue(.event(Data([0x3e, UInt8(parameters.count)]) + parameters))
                 return
             default: result = Data()
@@ -432,5 +434,124 @@ private actor FakeController: HCITransport {
     #expect(try await host.advertisingAddress(owner: owner, handle: publicSet) == nil)
     try await host.removeAdvertisingSet(owner: owner, handle: privateSet)
     try await host.removeAdvertisingSet(owner: owner, handle: publicSet)
+    await host.close()
+}
+
+private final class LogRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [String] = []
+    func append(_ message: String) { lock.lock(); defer { lock.unlock() }; storage.append(message) }
+    var messages: [String] { lock.lock(); defer { lock.unlock() }; return storage }
+}
+
+@Test func bluetoothLogLevelControlsDebugAndSeverity() {
+    let recorder = LogRecorder()
+    let logger = BluetoothLogging(output: recorder.append)
+    logger.log(.debug, "hidden")
+    logger.log(.info, "ready")
+    logger.setLevel(.warning)
+    logger.log(.info, "hidden")
+    logger.log(.error, "warning level")
+    logger.setDebug(true)
+    logger.log(.debug, "debug")
+    logger.setDebug(false)
+    #expect(logger.level == .warning)
+    logger.log(.debug, "hidden")
+    logger.log(.warning, "warning")
+    #expect(recorder.messages == ["ready", "warning level", "debug", "warning"])
+}
+
+@Test func remoteDiscoveryFreshnessClearsUnbondedDevices() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fake = FakeController()
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: fake)),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    _ = try await host.open()
+    let owner = UUID()
+    let stream = await host.register(owner)
+    await host.setDeviceCallback(owner: owner, enabled: true)
+    let peer = try BluetoothPeer("11:22:33:44:55:66")
+    let report = Data([0x02, 1, 0, 0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 4, 3, 3, 0x12, 0x18, 0xd0])
+    await fake.enqueue(.event(Data([0x3e, UInt8(report.count)]) + report))
+    var iterator = stream.makeAsyncIterator()
+    while let event = await iterator.next() {
+        if case .remoteDeviceChanged(let device) = event {
+            #expect(device.peer == peer)
+            break
+        }
+    }
+    #expect(await host.remoteDevices().count == 1)
+    await host.expireRemoteDevices(now: .now.advanced(by: .seconds(31)))
+    guard case .remoteDeviceCleared(let cleared)? = await iterator.next() else {
+        Issue.record("Missing device freshness event")
+        return
+    }
+    let remaining = await host.remoteDevices()
+    #expect(cleared == peer && remaining.isEmpty)
+    await host.unregister(owner)
+    await host.close()
+}
+
+@Test func connectionObserverReceivesPhysicalLinkAndFailureEvents() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fake = FakeController()
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: fake)),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    _ = try await host.open()
+    let observer = UUID(), client = UUID()
+    let stream = await host.register(observer)
+    await host.setConnectionCallback(owner: observer, enabled: true)
+    let peer = try BluetoothPeer("11:22:33:44:55:66")
+    await fake.setConnectionStatus(0x3e)
+    await #expect(throws: BluetoothHostError.controllerStatus(0x3e)) {
+        _ = try await host.connect(owner: client, peer: peer)
+    }
+    var iterator = stream.makeAsyncIterator()
+    while let event = await iterator.next() {
+        if case .connectionFailed(let device, let error) = event {
+            #expect(device == peer && error as? BluetoothHostError == .controllerStatus(0x3e))
+            break
+        }
+    }
+    await fake.setConnectionStatus(0)
+    let link = try await host.connect(owner: client, peer: peer)
+    guard case .connectionObserved(let observed)? = await iterator.next() else {
+        Issue.record("Missing connection observer event")
+        return
+    }
+    #expect(observed.identifier == link.identifier && observed.peer == peer)
+    try await host.disconnect(owner: client, connection: link.identifier)
+    await fake.enqueue(.event(Data([0x05, 4, 0, 1, 0, 0x13])))
+    guard case .disconnectionObserved(let disconnected, let reason)? = await iterator.next() else {
+        Issue.record("Missing disconnection observer event")
+        return
+    }
+    #expect(disconnected.identifier == link.identifier && reason == 0x13)
+    await host.unregister(observer)
+    await host.close()
+}
+
+@Test func manualHIDDisconnectPausesAutomaticReconnect() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let store = try BondStore(path: directory.appendingPathComponent("keys.json"))
+    let peer = try BluetoothPeer("11:22:33:44:55:66")
+    var bond = BluetoothBond(peer: peer)
+    bond.systemHID = true
+    try await store.save(bond, replacing: false)
+    let fake = FakeController()
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: fake)), store: store) { _, _ in
+        throw BluetoothHostError.unsupported
+    }
+    _ = try await host.open()
+    try await host.disconnectHIDProfile(peer: peer)
+    let commands = await fake.packets.compactMap { packet -> Data? in
+        if case .command(let bytes) = packet, bytes.uint16(at: 0) == 0x200c { return bytes }
+        return nil
+    }
+    #expect(commands.map { $0[3] } == [1, 0])
+    #expect(await store.bond(for: peer)?.systemHID == true)
     await host.close()
 }
