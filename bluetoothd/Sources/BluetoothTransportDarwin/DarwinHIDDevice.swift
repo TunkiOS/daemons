@@ -11,7 +11,7 @@ private final class HIDOutput: Sendable {
 
 private func reportOutput(context: UnsafeMutableRawPointer?, type: UInt8, reportID: UInt8,
                           bytes: UnsafePointer<UInt8>?, length: Int) -> IOReturn {
-    guard let context, length >= 0, length <= 513, length == 0 || bytes != nil else { return kIOReturnBadArgument }
+    guard let context, length >= 0, length <= 513, length == 0 || bytes != nil else { return BluetoothIOReturnBadArgument }
     let output = Unmanaged<HIDOutput>.fromOpaque(context).takeUnretainedValue()
     let value = bytes.map { Data(bytes: $0, count: length) } ?? Data()
     Task { try? await output.handler(type, reportID, value) }
