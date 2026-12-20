@@ -1,0 +1,31 @@
+# bluetoothd
+
+PureDarwin's userspace Bluetooth host daemon. The daemon opens the USB HCI user client provided by the kernel driver and owns HCI, L2CAP, SMP, ATT and GATT in userspace. Bluetooth protocol types come from PureSwift/Bluetooth. The launchd Mach service is `org.puredarwin.bluetoothd`.
+
+## Build
+
+Use Swift 6.2 or later and CMake 3.26 or later. The package builds and tests on macOS. Running the daemon requires PureDarwin and its USB HCI driver.
+
+```sh
+swift test --package-path bluetoothd
+swift build --package-path bluetoothd
+cmake -S . -B build -DBLUETOOTHD_PURE_DARWIN=ON
+cmake --build build
+cmake --install build --prefix /path/to/image-root
+```
+
+CMake supports `BLUETOOTHD_SWIFT_TARGET`, `BLUETOOTHD_SWIFT_SDK`, `BLUETOOTHD_SDK_PATH`, `BLUETOOTHD_TOOLCHAIN`, `BLUETOOTHD_SWIFT_FLAGS` and `BLUETOOTHD_SWIFT_SCRATCH` for an explicit target toolchain. The staged executables are `/usr/sbin/bluetoothd` and `/usr/bin/btutil`. Set `BLUETOOTHD_PURE_DARWIN=ON` to also stage the launchd configuration. Sign the daemon with `Resources/bluetoothd.entitlements` when preparing the system image.
+
+## LE host interfaces
+
+- GATT clients discover primary and secondary services, included services, characteristics and descriptors by handle, with reads, offsets, writes, reliable writes, signed writes and notifications and indications.
+- GATT servers publish services with descriptors, permissions and dynamic read/write callbacks. Local database changes signal Service Changed. The host also implements LE credit-based L2CAP channels and Enhanced ATT.
+- The host supports scanning, connection control, legacy and controller-supported extended and periodic advertising, privacy, MTU, PHY and data length negotiation.
+- SMP supports LE legacy pairing, LE Secure Connections, passkeys, numeric comparison, bonding, key distribution and encrypted reconnect. Bonds are stored privately in `/var/db/bluetooth/bluetoothd-keys.json`, with import from the previous daemon's `keys` file.
+- System LE HID devices use the HID over GATT profile and the Darwin HID user device interface. The legacy `btutil status`, `scan`, `pair`, `remove` and `list` commands are retained. Administrative requests require root.
+
+The `BluetoothIPC` Swift product defines the versioned native XPC interface, including request, response and asynchronous event types. See `Sources/BluetoothIPC/Protocol.swift` for the operation definitions.
+
+## Validation
+
+The test suite exercises simulated HCI transport, protocol framing, interoperating ATT peers, GATT procedures, cryptographic vectors and SMP exchanges without using the host machine's Bluetooth controller. System-image integration, real controller testing, bonded HID reconnect across reboot, third-party GATT interoperability and the full adapter management and policy surface remain acceptance requirements for deployment. Bluetooth Classic and LE Audio are deferred to Phase 2.
