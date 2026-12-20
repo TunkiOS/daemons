@@ -27,13 +27,17 @@ jobs:
         run: swift test --package-path bluetoothd --force-resolved-versions -j 4
       - name: Configure and build with CMake
         run: |
-          cmake -S . -B build -DBLUETOOTHD_PURE_DARWIN=ON \
-            -DBLUETOOTHD_SWIFT_SCRATCH="$PWD/bluetoothd/.build" \
-            '-DBLUETOOTHD_SWIFT_FLAGS=--force-resolved-versions;-j;4'
-          cmake --build build
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBLUETOOTHD_PURE_DARWIN=ON
+          cmake --build build --parallel 4
       - name: Verify staged installation
         run: |
           cmake --install build --prefix "$RUNNER_TEMP/bluetooth-root"
           test -x "$RUNNER_TEMP/bluetooth-root/usr/sbin/bluetoothd"
           test -x "$RUNNER_TEMP/bluetooth-root/usr/bin/btutil"
+          for module in Bluetooth BluetoothGAP BluetoothGATT BluetoothHCI BluetoothSDP Socket SystemPackage; do
+            test -f "$RUNNER_TEMP/bluetooth-root/usr/lib/lib$module.dylib"
+            test -d "$RUNNER_TEMP/bluetooth-root/usr/lib/swift/$module.swiftmodule"
+          done
+          otool -L "$RUNNER_TEMP/bluetooth-root/usr/sbin/bluetoothd" | grep -F /usr/lib/libBluetooth.dylib
+          otool -L "$RUNNER_TEMP/bluetooth-root/usr/bin/btutil" | grep -F /usr/lib/libSocket.dylib
           plutil -lint "$RUNNER_TEMP/bluetooth-root/System/Library/LaunchDaemons/org.pureswift.bluetoothd.plist"
