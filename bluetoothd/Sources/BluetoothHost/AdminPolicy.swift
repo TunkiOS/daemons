@@ -41,7 +41,7 @@ public actor BluetoothAdminPolicy {
             let directory = path.deletingLastPathComponent()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(next.map(\.rawValue).sorted()).write(to: path, options: .atomic)
+            try JSONEncoder().encode(next.map(\.rawValue).sorted()).write(to: path, options: Data.WritingOptions.atomic)
         }
         allowed = next
         return true
