@@ -165,7 +165,7 @@ public actor BluetoothAdapterRegistry {
         if let settingsURL {
             try FileManager.default.createDirectory(at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(next).write(to: settingsURL, options: .atomic)
+            try JSONEncoder().encode(next).write(to: settingsURL, options: Data.WritingOptions.atomic)
         }
         settings = next
     }
