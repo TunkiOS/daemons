@@ -1,5 +1,5 @@
 import Foundation
-import XPC
+import Socket
 import Bluetooth
 import BluetoothGATT
 import BluetoothHost
@@ -13,31 +13,48 @@ private enum Received: Sendable {
     case closed
 }
 
-private final class PeerConnection: @unchecked Sendable {
-    let connection: xpc_connection_t
+private final class PeerConnection: Sendable {
+    let connection: XPCTransportConnection
     let privileged: Bool
+    private let outgoing: AsyncStream<XPCMessageDictionary>.Continuation
+    private let sender: Task<Void, Never>
 
-    init(_ connection: xpc_connection_t) {
+    init(_ connection: XPCTransportConnection) async {
         self.connection = connection
-        privileged = xpc_connection_get_euid(connection) == 0
+        privileged = await connection.effectiveUserID == 0
+        let (stream, continuation) = AsyncStream.makeStream(of: XPCMessageDictionary.self, bufferingPolicy: .bufferingOldest(256))
+        outgoing = continuation
+        sender = Task {
+            do {
+                for await message in stream { try await connection.send(message) }
+            } catch { }
+            await connection.close()
+        }
+    }
+
+    private func enqueue(_ message: XPCMessageDictionary) {
+        if case .dropped = outgoing.yield(message) { outgoing.finish() }
+    }
+
+    func close() async {
+        outgoing.finish()
+        await sender.value
     }
 
     func sendLine(_ line: String, done: Bool = false) {
-        let message = xpc_dictionary_create(nil, nil, 0)
-        if !line.isEmpty { xpc_dictionary_set_string(message, "line", line) }
-        if done { xpc_dictionary_set_bool(message, "done", true) }
-        xpc_connection_send_message(connection, message)
+        var message = XPCMessageDictionary()
+        if !line.isEmpty { message["line"] = .string(line) }
+        if done { message["done"] = .bool(true) }
+        enqueue(message)
     }
 
     func send<T: Encodable>(_ payload: T, id: UInt64 = 0, event: Bool = false, failed: Bool = false) {
-        let message = xpc_dictionary_create(nil, nil, 0)
-        xpc_dictionary_set_uint64(message, "version", BluetoothService.version)
-        xpc_dictionary_set_uint64(message, "request", id)
-        if event { xpc_dictionary_set_bool(message, "event", true) }
-        if failed { xpc_dictionary_set_bool(message, "failed", true) }
+        var message: XPCMessageDictionary = ["version": .uint64(BluetoothService.version), "request": .uint64(id)]
+        if event { message["event"] = .bool(true) }
+        if failed { message["failed"] = .bool(true) }
         do {
-            try BluetoothXPC.setPayload(payload, on: message)
-            xpc_connection_send_message(connection, message)
+            try BluetoothXPC.setPayload(payload, on: &message)
+            enqueue(message)
         } catch {
             if !failed, !event {
                 send(IPCError(domain: "ipc", code: 1, message: "Response too large"), id: id, failed: true)
@@ -45,60 +62,50 @@ private final class PeerConnection: @unchecked Sendable {
         }
     }
 
-    static func decode(_ message: xpc_object_t) -> Received? {
-        if xpc_get_type(message) == XPC_TYPE_ERROR { return .closed }
-        guard xpc_get_type(message) == XPC_TYPE_DICTIONARY else { return nil }
-        if xpc_dictionary_get_value(message, "version") != nil {
-            let id = xpc_dictionary_get_uint64(message, "request")
-            guard xpc_dictionary_get_uint64(message, "version") == BluetoothService.version else { return .invalid(id) }
-            if xpc_dictionary_get_value(message, "cancel") != nil { return .cancel(xpc_dictionary_get_uint64(message, "cancel")) }
+    static func decode(_ message: XPCMessageDictionary) -> Received? {
+        if message["version"] != nil {
+            let id = message.bluetoothUnsigned("request") ?? 0
+            guard message.bluetoothUnsigned("version") == BluetoothService.version else { return .invalid(id) }
+            if let cancel = message.bluetoothUnsigned("cancel") { return .cancel(cancel) }
             guard id != 0, let request = try? BluetoothXPC.payload(IPCRequest.self, from: message) else { return .invalid(id) }
             return .native(id, request)
         }
-        guard let command = xpc_dictionary_get_string(message, "command") else { return nil }
-        let peer = xpc_dictionary_get_string(message, "address").map { String(cString: $0) }
-        let seconds = xpc_dictionary_get_value(message, "seconds") == nil ? 10 : xpc_dictionary_get_int64(message, "seconds")
-        let passkey = xpc_dictionary_get_value(message, "passkey") == nil ? nil : xpc_dictionary_get_int64(message, "passkey")
-        return .legacy(String(cString: command), peer, seconds, passkey)
+        guard let command = message.bluetoothString("command") else { return nil }
+        return .legacy(command, message.bluetoothString("address"), message.bluetoothInteger("seconds") ?? 10, message.bluetoothInteger("passkey"))
     }
 }
 
-/// One launchd Mach service, with independent resource ownership per XPC connection.
-final class DaemonService: @unchecked Sendable {
-    private let listeners: [xpc_connection_t]
+/// Two launchd aliases, each accepting independent Bluetooth client sessions.
+final class DaemonService: Sendable {
+    private let listeners: [XPCTransportListener]
     private let registry: BluetoothAdapterRegistry
-    init(registry: BluetoothAdapterRegistry) {
+
+    init(registry: BluetoothAdapterRegistry) throws {
         self.registry = registry
-        let names = [BluetoothService.machService, BluetoothService.legacyMachService]
-        listeners = names.map { name in
-            name.withCString { xpc_connection_create_mach_service($0, nil, UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER)) }
+        listeners = try [BluetoothService.machService, BluetoothService.legacyMachService].map {
+            try XPCTransportListener(machService: $0)
         }
     }
 
     func start() {
-        for listener in listeners { start(listener) }
-    }
-
-    private func start(_ listener: xpc_connection_t) {
-        xpc_connection_set_event_handler(listener) { [registry] event in
-            guard xpc_get_type(event) == XPC_TYPE_CONNECTION else { return }
-            let peer = PeerConnection(event)
-            let session = PeerSession(peer: peer, registry: registry)
-            let (stream, continuation) = AsyncStream.makeStream(of: Received.self, bufferingPolicy: .bufferingOldest(256))
-            xpc_connection_set_event_handler(peer.connection) { message in
-                if let decoded = PeerConnection.decode(message) {
-                    if case .dropped = continuation.yield(decoded) { continuation.finish() }
-                    if case .closed = decoded { continuation.finish() }
+        for listener in listeners {
+            Task { [registry] in
+                for await connection in await listener.connections() {
+                    Task {
+                        let events = await connection.events()
+                        let peer = await PeerConnection(connection)
+                        let session = PeerSession(peer: peer, registry: registry)
+                        await session.start()
+                        for await event in events {
+                            guard case .message(let message) = event else { break }
+                            if let decoded = PeerConnection.decode(message.dictionary) { await session.receive(decoded) }
+                        }
+                        await session.close()
+                        await peer.close()
+                    }
                 }
             }
-            Task {
-                await session.start()
-                for await item in stream { await session.receive(item) }
-                await session.close()
-            }
-            xpc_connection_resume(peer.connection)
         }
-        xpc_connection_resume(listener)
     }
 }
 
