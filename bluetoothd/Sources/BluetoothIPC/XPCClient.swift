@@ -1,49 +1,55 @@
 import Foundation
-import XPC
+import Socket
 
-/// Native XPC envelopes carry a binary property-list payload, allowing
-/// Swift and C clients to exchange the same typed dictionaries and binary data. The legacy commands use their original
-/// line/done dictionary protocol on the same Mach service.
+/// Native XPC envelopes carry the existing binary property-list payload.
 public enum BluetoothXPC {
-    public static func request(_ request: IPCRequest, id: UInt64) throws -> xpc_object_t {
-        let message = xpc_dictionary_create(nil, nil, 0)
-        xpc_dictionary_set_uint64(message, "version", BluetoothService.version)
-        xpc_dictionary_set_uint64(message, "request", id)
-        try setPayload(request, on: message)
+    public static func request(_ request: IPCRequest, id: UInt64) throws -> XPCMessageDictionary {
+        var message: XPCMessageDictionary = ["version": .uint64(BluetoothService.version), "request": .uint64(id)]
+        try setPayload(request, on: &message)
         return message
     }
 
-    public static func setPayload<T: Encodable>(_ value: T, on message: xpc_object_t) throws {
+    public static func setPayload<T: Encodable>(_ value: T, on message: inout XPCMessageDictionary) throws {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         let data = try encoder.encode(value)
         guard data.count <= BluetoothService.maximumPayload else { throw IPCError(domain: "ipc", code: 1, message: "Payload too large") }
-        data.withUnsafeBytes { bytes in xpc_dictionary_set_data(message, "payload", bytes.baseAddress, bytes.count) }
+        message["payload"] = .data(data)
     }
 
-    public static func payload<T: Decodable>(_ type: T.Type, from message: xpc_object_t) throws -> T {
-        var length = 0
-        guard let bytes = xpc_dictionary_get_data(message, "payload", &length), length > 0, length <= BluetoothService.maximumPayload else {
+    public static func payload<T: Decodable>(_ type: T.Type, from message: XPCMessageDictionary) throws -> T {
+        guard case .data(let data)? = message["payload"], !data.isEmpty, data.count <= BluetoothService.maximumPayload else {
             throw IPCError(domain: "ipc", code: 2, message: "Invalid payload")
         }
-        return try PropertyListDecoder().decode(type, from: Data(bytes: bytes, count: length))
+        return try PropertyListDecoder().decode(type, from: data)
     }
 }
 
-private final class ConnectionBox: @unchecked Sendable {
-    let connection: xpc_connection_t
-    init() { connection = xpc_connection_create_mach_service(BluetoothService.machService, nil, 0) }
+public extension XPCMessageDictionary {
+    func bluetoothString(_ key: String) -> String? {
+        guard case .string(let value)? = self[key] else { return nil }
+        return value
+    }
+
+    func bluetoothInteger(_ key: String) -> Int64? {
+        guard case .int64(let value)? = self[key] else { return nil }
+        return value
+    }
+
+    func bluetoothUnsigned(_ key: String) -> UInt64? {
+        guard case .uint64(let value)? = self[key] else { return nil }
+        return value
+    }
+
+    func bluetoothBoolean(_ key: String) -> Bool {
+        self[key] == .bool(true)
+    }
 }
 
 /// A versioned native IPC client. One instance represents one daemon session.
 public actor BluetoothClient {
-    private enum Incoming: Sendable {
-        case response(UInt64, Result<IPCResponse, IPCError>)
-        case event(IPCEvent)
-        case disconnected
-    }
-    private let box = ConnectionBox()
-    private var started = false
+    private let connection: XPCTransportConnection?
+    private var startTask: Task<AsyncStream<XPCTransportEvent>, Never>?
     private var nextID: UInt64 = 0
     private var pending: [UInt64: CheckedContinuation<IPCResponse, any Error>] = [:]
     private var timeouts: [UInt64: Task<Void, Never>] = [:]
@@ -51,46 +57,43 @@ public actor BluetoothClient {
     private var closed = false
     private var receiver: Task<Void, Never>?
 
-    public init() {}
+    public init() { connection = try? XPCTransportConnection(machService: BluetoothService.machService) }
 
-    private func start() {
-        guard !started else { return }
-        started = true
-        let (stream, queue) = AsyncStream.makeStream(of: Incoming.self, bufferingPolicy: .bufferingOldest(256))
+    init(connection: XPCTransportConnection) { self.connection = connection }
+
+    private func start() async {
+        guard !closed, receiver == nil, let connection else { return }
+        if startTask == nil { startTask = Task { await connection.events() } }
+        guard let startTask else { return }
+        let stream = await startTask.value
+        guard receiver == nil, !closed else { return }
         receiver = Task { [weak self] in
-            for await incoming in stream { await self?.receive(incoming) }
+            for await event in stream {
+                guard let self else { return }
+                if case .message(let message) = event {
+                    await self.receive(message.dictionary)
+                } else {
+                    await self.close()
+                    return
+                }
+            }
             await self?.close()
         }
-        xpc_connection_set_event_handler(box.connection) { message in
-            let incoming: Incoming
-            if xpc_get_type(message) == XPC_TYPE_ERROR { incoming = .disconnected }
-            else if xpc_get_type(message) == XPC_TYPE_DICTIONARY {
-                do {
-                    if xpc_dictionary_get_bool(message, "event") { incoming = .event(try BluetoothXPC.payload(IPCEvent.self, from: message)) }
-                    else {
-                        let id = xpc_dictionary_get_uint64(message, "request")
-                        if xpc_dictionary_get_bool(message, "failed") { incoming = .response(id, .failure(try BluetoothXPC.payload(IPCError.self, from: message))) }
-                        else { incoming = .response(id, .success(try BluetoothXPC.payload(IPCResponse.self, from: message))) }
-                    }
-                } catch { incoming = .disconnected }
-            } else { return }
-            if case .dropped = queue.yield(incoming) { queue.finish() }
-            if case .disconnected = incoming { queue.finish() }
-        }
-        xpc_connection_resume(box.connection)
     }
 
-    public func events() -> AsyncStream<IPCEvent> {
+    public func events() async -> AsyncStream<IPCEvent> {
         continuation?.finish()
         let (stream, continuation) = AsyncStream.makeStream(of: IPCEvent.self, bufferingPolicy: .bufferingOldest(256))
+        if closed { continuation.finish(); return stream }
         self.continuation = continuation
-        start()
+        await start()
         return stream
     }
 
     public func request(_ request: IPCRequest, timeout: Duration = .seconds(45)) async throws -> IPCResponse {
+        guard !closed, connection != nil else { throw IPCError(domain: "ipc", code: 3, message: "Disconnected") }
+        await start()
         guard !closed else { throw IPCError(domain: "ipc", code: 3, message: "Disconnected") }
-        start()
         nextID &+= 1
         let id = nextID
         let message = try BluetoothXPC.request(request, id: id)
@@ -102,37 +105,49 @@ public actor BluetoothClient {
                     do { try await Task.sleep(for: timeout) } catch { return }
                     await self?.cancel(id, error: IPCError(domain: "ipc", code: 4, message: "Request timed out"))
                 }
-                xpc_connection_send_message(box.connection, message)
+                Task { [weak self] in await self?.send(message, id: id) }
             }
         } onCancel: { Task { await self.cancel(id, error: CancellationError()) } }
     }
 
-    private func cancel(_ id: UInt64, error: any Error) {
-        pending.removeValue(forKey: id)?.resume(throwing: error)
+    private func send(_ message: XPCMessageDictionary, id: UInt64) async {
+        guard pending[id] != nil, let connection else { return }
+        do { try await connection.send(message) }
+        catch { await close() }
+    }
+
+    private func cancel(_ id: UInt64, error: any Error) async {
+        guard let continuation = pending.removeValue(forKey: id) else { return }
+        continuation.resume(throwing: error)
         timeouts.removeValue(forKey: id)?.cancel()
-        let message = xpc_dictionary_create(nil, nil, 0)
-        xpc_dictionary_set_uint64(message, "version", BluetoothService.version)
-        xpc_dictionary_set_uint64(message, "cancel", id)
-        xpc_connection_send_message(box.connection, message)
+        let message: XPCMessageDictionary = ["version": .uint64(BluetoothService.version), "cancel": .uint64(id)]
+        do { try await connection?.send(message) } catch { await close() }
     }
 
-    private func receive(_ incoming: Incoming) {
-        switch incoming {
-        case .response(let id, let result):
-            timeouts.removeValue(forKey: id)?.cancel()
-            if let continuation = pending.removeValue(forKey: id) { continuation.resume(with: result.mapError { $0 as any Error }) }
-        case .event(let event):
-            if let continuation, case .dropped = continuation.yield(event) { close() }
-        case .disconnected: close()
-        }
+    private func receive(_ message: XPCMessageDictionary) async {
+        do {
+            guard message.bluetoothUnsigned("version") == BluetoothService.version else { throw IPCError(domain: "ipc", code: 2, message: "Invalid protocol version") }
+            if message.bluetoothBoolean("event") {
+                let event = try BluetoothXPC.payload(IPCEvent.self, from: message)
+                if let continuation, case .dropped = continuation.yield(event) { await close() }
+            } else {
+                guard let id = message.bluetoothUnsigned("request") else { return }
+                let result: Result<IPCResponse, IPCError> = message.bluetoothBoolean("failed")
+                    ? .failure(try BluetoothXPC.payload(IPCError.self, from: message))
+                    : .success(try BluetoothXPC.payload(IPCResponse.self, from: message))
+                timeouts.removeValue(forKey: id)?.cancel()
+                pending.removeValue(forKey: id)?.resume(with: result.mapError { $0 as any Error })
+            }
+        } catch { await close() }
     }
 
-    public func close() {
+    public func close() async {
         guard !closed else { return }
         closed = true
         receiver?.cancel()
         receiver = nil
-        if started { xpc_connection_cancel(box.connection) }
+        startTask?.cancel()
+        startTask = nil
         let error = IPCError(domain: "ipc", code: 3, message: "Disconnected")
         pending.values.forEach { $0.resume(throwing: error) }
         pending.removeAll()
@@ -140,5 +155,6 @@ public actor BluetoothClient {
         timeouts.removeAll()
         continuation?.finish()
         continuation = nil
+        await connection?.close()
     }
 }
