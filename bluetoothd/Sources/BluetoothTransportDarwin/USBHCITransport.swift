@@ -14,6 +14,8 @@ public actor USBHCITransport: HCITransport {
     private var memorySize: mach_vm_size_t = 0
     private var notificationPort: mach_port_t = 0
     private var generation = UUID()
+    private var connectedRegistryID: UInt64?
+    private var nextPresenceCheck = ContinuousClock.now
 
     public init(registryID: UInt64? = nil) { self.registryID = registryID }
 
@@ -62,6 +64,8 @@ public actor USBHCITransport: HCITransport {
             }
             guard result == KERN_SUCCESS, length == info.count else { throw BluetoothHostError.invalidPacket }
             generation = UUID()
+            connectedRegistryID = identifier
+            nextPresenceCheck = ContinuousClock.now.advanced(by: .seconds(1))
             return HCITransportInfo(identifier: identifier, vendor: word(info, 0), product: word(info, 2), release: word(info, 4))
         } catch {
             closeConnection()
@@ -73,6 +77,12 @@ public actor USBHCITransport: HCITransport {
         let current = generation
         while connection != 0, current == generation {
             try Task.checkCancellation()
+            if ContinuousClock.now >= nextPresenceCheck, let id = connectedRegistryID {
+                nextPresenceCheck = ContinuousClock.now.advanced(by: .seconds(1))
+                let service = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(id))
+                guard service != 0 else { throw BluetoothHostError.disconnected }
+                IOObjectRelease(service)
+            }
             guard let queue = UnsafeMutablePointer<IODataQueueMemory>(bitPattern: UInt(memoryAddress)) else {
                 throw BluetoothHostError.disconnected
             }
@@ -116,6 +126,7 @@ public actor USBHCITransport: HCITransport {
 
     private func closeConnection() {
         generation = UUID()
+        connectedRegistryID = nil
         if memoryAddress != 0 {
             IOConnectUnmapMemory64(connection, 0, mach_task_self_, memoryAddress)
             memoryAddress = 0
@@ -126,7 +137,7 @@ public actor USBHCITransport: HCITransport {
             connection = 0
         }
         if notificationPort != 0 {
-            mach_port_destroy(mach_task_self_, notificationPort)
+            mach_port_mod_refs(mach_task_self_, notificationPort, mach_port_right_t(MACH_PORT_RIGHT_RECEIVE), -1)
             notificationPort = 0
         }
     }
