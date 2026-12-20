@@ -1,6 +1,21 @@
 // swift-tools-version: 6.2
 import PackageDescription
 
+// Image builds unpack the exact revisions recorded in Package.resolved before
+// entering the network-isolated build environment.
+let dependencies: [Package.Dependency]
+if let vendor = Context.environment["BLUETOOTHD_VENDOR_PATH"] {
+    dependencies = [
+        .package(path: vendor + "/Bluetooth", traits: ["DisableCoreBluetoothInterop"]),
+        .package(path: vendor + "/swift-crypto")
+    ]
+} else {
+    dependencies = [
+        .package(url: "https://github.com/PureSwift/Bluetooth.git", exact: "8.2.2", traits: ["DisableCoreBluetoothInterop"]),
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "3.12.5")
+    ]
+}
+
 let package = Package(
     name: "bluetoothd",
     platforms: [.macOS(.v13)],
@@ -9,14 +24,7 @@ let package = Package(
         .executable(name: "btutil", targets: ["btutil"]),
         .library(name: "BluetoothIPC", targets: ["BluetoothIPC"])
     ],
-    dependencies: [
-        .package(
-            url: "https://github.com/PureSwift/Bluetooth.git",
-            exact: "8.2.2",
-            traits: ["DisableCoreBluetoothInterop"]
-        ),
-        .package(url: "https://github.com/apple/swift-crypto.git", exact: "3.12.5")
-    ],
+    dependencies: dependencies,
     targets: [
         .target(name: "BluetoothHost", dependencies: [
             .product(name: "Bluetooth", package: "Bluetooth"),
