@@ -414,6 +414,7 @@ private actor PeerSession {
             peer.send(IPCEvent.advertisement(peer: advertisement.peer.description, data: advertisement.data, rssi: advertisement.rssi, name: advertisement.localName, eventType: advertisement.eventType, sid: advertisement.sid), event: true)
         case .connected(let link): peer.send(IPCEvent.connected(Self.link(link)), event: true)
         case .disconnected(let id, let reason): peer.send(IPCEvent.disconnected(connection: id, reason: reason), event: true)
+        case .linkUpdated(let id, let update): peer.send(IPCEvent.linkUpdated(connection: id, update: Self.linkUpdate(update)), event: true)
         case .security(let id, let value): peer.send(IPCEvent.security(connection: id, encrypted: value.encrypted, authenticated: value.authenticated, secureConnections: value.secureConnections, keySize: value.keySize), event: true)
         case .value(let id, let value): peer.send(IPCEvent.value(connection: id, handle: value.handle, data: value.value, indication: value.indication), event: true)
         case .databaseChanged(let id): peer.send(IPCEvent.databaseChanged(connection: id), event: true)
@@ -499,6 +500,17 @@ private actor PeerSession {
     private static func managedAdapter(_ value: ManagedBluetoothAdapter) -> IPCManagedAdapter {
         IPCManagedAdapter(identifier: value.identifier, adapter: adapter(value.info), available: value.available,
                           enabled: value.enabled, ready: value.ready, isDefault: value.isDefault)
+    }
+    private static func linkUpdate(_ update: LELinkUpdate) -> IPCLinkUpdate {
+        switch update {
+        case .parameters(let status, let interval, let latency, let timeout):
+            return .parameters(status: status, interval: interval, latency: latency, timeout: timeout)
+        case .phy(let status, let tx, let rx): return .phy(status: status, tx: tx, rx: rx)
+        case .dataLength(let txOctets, let txTime, let rxOctets, let rxTime):
+            return .dataLength(txOctets: txOctets, txTime: txTime, rxOctets: rxOctets, rxTime: rxTime)
+        case .subrate(let status, let factor, let latency, let continuation, let timeout):
+            return .subrate(status: status, factor: factor, latency: latency, continuation: continuation, timeout: timeout)
+        }
     }
     private static func link(_ value: LELink) -> IPCLink { IPCLink(identifier: value.identifier, peer: value.peer.description, central: value.central) }
     private static func service(_ value: RemoteGATTService) -> IPCService { IPCService(uuid: value.uuid.rawValue, handle: value.handle, endHandle: value.endHandle, primary: value.primary) }
