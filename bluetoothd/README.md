@@ -28,4 +28,6 @@ The `BluetoothIPC` Swift product uses Socket 0.8.0 for native XPC connections an
 
 ## Validation
 
+The [feature inventory](Documentation/FlossParity.json) records the pinned Linux service methods, their corresponding native operations, and the remaining Phase 1 and Phase 2 work. Hardware validation is tracked separately.
+
 The test suite exercises simulated HCI transport, protocol framing, interoperating ATT peers, GATT procedures, cryptographic vectors and SMP exchanges without using the host machine's Bluetooth controller. System-image integration, real controller testing, bonded HID reconnect across reboot, third-party GATT interoperability and the remaining LE administration, observability and policy surface remain acceptance requirements for deployment. Bluetooth Classic and LE Audio are deferred to Phase 2.
