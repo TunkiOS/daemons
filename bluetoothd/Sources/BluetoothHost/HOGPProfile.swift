@@ -21,6 +21,7 @@ public actor HOGPProfile {
     private var devices: [Device] = []
     private var serviceChangedHandle: UInt16?
     private var refreshing = false
+    public private(set) var deviceName: String?
 
     public init(peer: BluetoothPeer, client: HostGATTClient, factory: @escaping HIDDeviceFactory) {
         self.peer = peer
@@ -50,6 +51,7 @@ public actor HOGPProfile {
                 }
             }
         }
+        deviceName = name
         do {
             for service in hid {
                 let characteristics = try await client.characteristics(in: service)
@@ -97,13 +99,13 @@ public actor HOGPProfile {
     }
 
     /// Forward a report or invalidate and rebuild the profile after Service Changed.
-    public func value(_ update: GATTValueUpdate) async {
+    public func value(_ update: GATTValueUpdate) async throws {
         if update.handle == serviceChangedHandle {
             guard !refreshing else { return }
             refreshing = true
+            defer { refreshing = false }
             await close()
-            do { try await connect() } catch { await close() }
-            refreshing = false
+            try await connect()
             return
         }
         guard update.value.count <= 512 else { return }
