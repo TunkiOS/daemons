@@ -74,6 +74,17 @@ else()
 
     add_subdirectory("${system_source}" "${CMAKE_BINARY_DIR}/deps/swift-system" EXCLUDE_FROM_ALL)
     add_library(SwiftSystem::SystemPackage ALIAS SystemPackage)
+    # PureDarwin's Darwin module has one submodule per header and no Darwin.Mach,
+    # while the umbrella module exports the same Mach declarations.
+    set(mach_port_source "${system_source}/Sources/System/MachPort.swift")
+    set(mach_port_patched "${CMAKE_BINARY_DIR}/patched/MachPort.swift")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mach_port_source}")
+    file(READ "${mach_port_source}" mach_port_text)
+    string(REPLACE "import Darwin.Mach" "import Darwin" mach_port_text "${mach_port_text}")
+    file(WRITE "${mach_port_patched}" "${mach_port_text}")
+    get_target_property(system_sources SystemPackage SOURCES)
+    list(TRANSFORM system_sources REPLACE "(^|/)MachPort\\.swift$" "${mach_port_patched}")
+    set_property(TARGET SystemPackage PROPERTY SOURCES ${system_sources})
     target_compile_definitions(SystemPackage PRIVATE SYSTEM_PACKAGE)
     set(SOCKET_INSTALL_LIBDIR usr/lib)
     set(SOCKET_INSTALL_SWIFTMODULEDIR usr/lib/swift)
