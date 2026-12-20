@@ -97,8 +97,16 @@ public struct IPCAdapter: Codable, Sendable, Equatable {
     public let vendor: UInt16
     public let product: UInt16
     public let features: UInt64
-    public init(identifier: UInt64, address: String, vendor: UInt16, product: UInt16, features: UInt64) {
+    public let supportedStates: UInt64?
+    public let supportedRoles: [String]?
+    public let advertisingSets: UInt8?
+    public let maximumAdvertisingDataLength: UInt16?
+    public init(identifier: UInt64, address: String, vendor: UInt16, product: UInt16, features: UInt64,
+                supportedStates: UInt64? = nil, supportedRoles: [String]? = nil,
+                advertisingSets: UInt8? = nil, maximumAdvertisingDataLength: UInt16? = nil) {
         self.identifier = identifier; self.address = address; self.vendor = vendor; self.product = product; self.features = features
+        self.supportedStates = supportedStates; self.supportedRoles = supportedRoles
+        self.advertisingSets = advertisingSets; self.maximumAdvertisingDataLength = maximumAdvertisingDataLength
     }
 }
 
@@ -237,6 +245,7 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case devicePolicyEffect(peer: String)
     case setAdminCallback(enabled: Bool)
     case getLocalName
+    case localServiceUUIDs
     case setLocalName(name: String)
     case getRemoteDevice(peer: String)
     case listRemoteDevices
@@ -295,6 +304,7 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case serviceAllowed(Bool)
     case devicePolicyEffect(IPCDevicePolicyEffect?)
     case localName(String)
+    case localServiceUUIDs([String])
     case remoteDevice(IPCRemoteDeviceInfo)
     case remoteDevices([IPCRemoteDeviceInfo])
     case diagnostics(IPCControllerDiagnostics)
