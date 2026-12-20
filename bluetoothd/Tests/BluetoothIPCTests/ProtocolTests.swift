@@ -68,6 +68,8 @@ import Socket
     #expect(try JSONDecoder().decode(IPCRemoteDeviceInfo.self, from: encoded) == current)
     var legacy = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
     legacy.removeValue(forKey: "connecting")
+    legacy.removeValue(forKey: "addressType")
+    legacy.removeValue(forKey: "deviceType")
     let decoded = try JSONDecoder().decode(IPCRemoteDeviceInfo.self, from: JSONSerialization.data(withJSONObject: legacy))
-    #expect(!decoded.connecting)
+    #expect(!decoded.connecting && decoded.addressType == "public" && decoded.deviceType == "le")
 }
