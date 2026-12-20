@@ -68,6 +68,13 @@ public struct Advertisement: Sendable, Equatable {
     public let rssi: Int8?
     public let data: Data
     public let sid: UInt8?
+    public let extended: Bool
+
+    public init(peer: BluetoothPeer, eventType: UInt16, rssi: Int8?, data: Data, sid: UInt8? = nil, extended: Bool = false) {
+        self.peer = peer; self.eventType = eventType; self.rssi = rssi; self.data = data; self.sid = sid; self.extended = extended
+    }
+
+    public var scanResponse: Bool { extended ? eventType & 8 != 0 : eventType == 4 }
 
     public var localName: String? {
         guard let elements = try? AdvertisementElement.decode(data) else { return nil }
@@ -83,6 +90,10 @@ public struct Advertisement: Sendable, Equatable {
             case 0x02, 0x03, 0x14: length = 2
             case 0x04, 0x05, 0x1f: length = 4
             case 0x06, 0x07, 0x15: length = 16
+            case 0x16, 0x20, 0x21:
+                length = element.type == 0x16 ? 2 : element.type == 0x20 ? 4 : 16
+                guard element.value.count >= length else { return [] }
+                return BluetoothUUID(data: Data(element.value.prefix(length))).map { [$0.littleEndian] } ?? []
             default: return []
             }
             guard element.value.count % length == 0 else { return [] }
@@ -155,6 +166,8 @@ public actor LEAdapter {
     private var scanRequested = false
     private var scanActive = true
     private var scanDuplicates = false
+    private var hardwareScanActive = true
+    private var hardwareScanDuplicates = false
     private var scanOperation: (id: UUID, task: Task<Void, any Error>)?
     private var advertisingEnabled = false
     private var legacySet: UInt8?
@@ -246,6 +259,12 @@ public actor LEAdapter {
         }
     }
 
+    /// Reset a present controller before releasing the user client, stopping its radio procedures.
+    public func powerOff() async {
+        if info != nil { _ = try? await controller.command(opcode: 0x0c03, timeout: .seconds(2)) }
+        await close()
+    }
+
     public func close() async {
         await controller.close()
         reset(.disconnected)
@@ -254,6 +273,9 @@ public actor LEAdapter {
     }
 
     public func connectedLinks() -> [LELink] { Array(links.values) }
+
+    /// The internal extended set used for the legacy advertising interface.
+    public func legacyAdvertisingHandle() -> UInt8? { legacySet }
 
     /// Whether the controller currently has a pending connection procedure.
     public func connecting() -> Bool { connectionWaiter != nil }
@@ -285,8 +307,9 @@ public actor LEAdapter {
         while info != nil {
             try Task.checkCancellation()
             let enabled = scanRequested && connectionWaiter == nil
-            if enabled == scanEnabled { return }
-            try await setHardwareScan(enabled: enabled, active: scanActive, filterDuplicates: scanDuplicates)
+            if enabled == scanEnabled && (!enabled || (hardwareScanActive == scanActive && hardwareScanDuplicates == scanDuplicates)) { return }
+            if scanEnabled { try await setHardwareScan(enabled: false, active: hardwareScanActive, filterDuplicates: hardwareScanDuplicates) }
+            else { try await setHardwareScan(enabled: enabled, active: scanActive, filterDuplicates: scanDuplicates) }
         }
     }
 
@@ -309,6 +332,7 @@ public actor LEAdapter {
             _ = try await controller.command(opcode: 0x200c, parameters: Data([enabled ? 1 : 0, filterDuplicates ? 1 : 0]))
         }
         scanEnabled = enabled
+        if enabled { hardwareScanActive = active; hardwareScanDuplicates = filterDuplicates }
     }
 
     /// Configure legacy advertising and its optional scan response.
@@ -583,7 +607,7 @@ public actor LEAdapter {
             let link = LELink(identifier: UUID(), handle: handle, peer: peer, central: data[4] == 0,
                               interval: data.uint16(at: offset), latency: data.uint16(at: offset + 2), supervisionTimeout: data.uint16(at: offset + 4), localAddress: localAddress, onAirPeer: onAirPeer)
             links[handle] = link
-            if !link.central { advertisingEnabled = false }
+            if !link.central, info?.extendedAdvertising != true { advertisingEnabled = false }
             emit(.connected(link))
             if let pending = connectionWaiter, link.central,
                (peer.address == pending.peer.address || peer.type >= 2) {
@@ -592,7 +616,10 @@ public actor LEAdapter {
         case 0x02: decodeLegacyReports(data)
         case 0x0d: decodeExtendedReports(data)
         case 0x12:
-            if data.count == 6 { advertisingActive.remove(data[2]) }
+            if data.count == 6 {
+                advertisingActive.remove(data[2])
+                if legacySet == data[2] { advertisingEnabled = false }
+            }
             if let event = try? HCIEvent(data: Data([0x3e, UInt8(data.count)]) + data) { emit(.hci(event)) }
         default:
             if let event = try? HCIEvent(data: Data([0x3e, UInt8(data.count)]) + data) { emit(.hci(event)) }
@@ -640,7 +667,7 @@ public actor LEAdapter {
                 let assembled = (partialReports.removeValue(forKey: key) ?? Data()) + fragment
                 if status == 1, assembled.count <= 1650, partialReports.count < 64 { partialReports[key] = assembled }
                 else if status != 1, assembled.count <= 1650 {
-                    let report = Advertisement(peer: peer, eventType: type, rssi: rssi == 127 ? nil : Int8(bitPattern: rssi), data: assembled, sid: sid == 255 ? nil : sid)
+                    let report = Advertisement(peer: peer, eventType: type, rssi: rssi == 127 ? nil : Int8(bitPattern: rssi), data: assembled, sid: sid == 255 ? nil : sid, extended: true)
                     emit(.advertisement(report))
                 }
             }
