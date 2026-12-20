@@ -116,6 +116,10 @@ private actor PeerSession {
     private var owner = UUID()
     private var selectedAdapter: String?
     private var registryTask: Task<Void, Never>?
+    private var managerCallbackEnabled = true
+    private var deviceCallbackEnabled = false
+    private var connectionCallbackEnabled = false
+    private var adminCallbackEnabled = false
     private var switching = false
     private struct RequestTask {
         let task: Task<Void, Never>
@@ -143,7 +147,7 @@ private actor PeerSession {
 
     private func updateAdapters(_ snapshot: [ManagedBluetoothAdapter]) async {
         guard !closed else { return }
-        peer.send(IPCEvent.adapters(snapshot.map(Self.managedAdapter)), event: true)
+        if managerCallbackEnabled { peer.send(IPCEvent.adapters(snapshot.map(Self.managedAdapter)), event: true) }
         // Existing leases stay on their selected controller even if another
         // controller becomes the default. Only rebind after loss or selection.
         if let host, await host.status() != nil { return }
@@ -177,6 +181,9 @@ private actor PeerSession {
         if let next {
             let boundOwner = owner
             let events = await next.register(boundOwner)
+            await next.setDeviceCallback(owner: boundOwner, enabled: deviceCallbackEnabled)
+            await next.setConnectionCallback(owner: boundOwner, enabled: connectionCallbackEnabled)
+            await next.setAdminCallback(owner: boundOwner, enabled: adminCallbackEnabled)
             peer.send(IPCEvent.adapter(await next.status().map(Self.adapter)), event: true)
             eventTask = Task { [weak self] in
                 for await event in events { await self?.event(event, owner: boundOwner) }
@@ -186,7 +193,7 @@ private actor PeerSession {
 
     private static func usesHost(_ request: IPCRequest) -> Bool {
         switch request {
-        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed: false
+        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed, .getLogLevel, .setLogLevel, .getDebugLogging, .setDebugLogging, .setManagerCallback: false
         default: true
         }
     }
@@ -238,6 +245,21 @@ private actor PeerSession {
         case .setDefaultAdapter(let identifier):
             try requirePrivilege(); try await registry.setDefault(identifier)
             return .success
+        case .setManagerCallback(let enabled):
+            managerCallbackEnabled = enabled
+            if enabled { peer.send(IPCEvent.adapters(await registry.snapshot().map(Self.managedAdapter)), event: true) }
+            return .success
+        case .getLogLevel: return .logLevel(BluetoothLogging.shared.level.rawValue)
+        case .getDebugLogging: return .debugLogging(BluetoothLogging.shared.level == .debug)
+        case .setLogLevel(let level):
+            try requirePrivilege()
+            guard let value = BluetoothLogLevel(rawValue: level) else { throw BluetoothHostError.invalidParameter }
+            BluetoothLogging.shared.setLevel(value)
+            return .success
+        case .setDebugLogging(let enabled):
+            try requirePrivilege()
+            BluetoothLogging.shared.setDebug(enabled)
+            return .success
         case .getAllowedServices:
             return .allowedServices(await registry.policy.allowedServices().map(\.rawValue))
         case .setAllowedServices(let services):
@@ -252,7 +274,7 @@ private actor PeerSession {
         let owner = self.owner
         func gatt(_ id: UUID) async throws -> HostGATTClient { try await host.client(owner: owner, connection: id) }
         switch request {
-        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed: throw BluetoothHostError.invalidParameter
+        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed, .getLogLevel, .setLogLevel, .getDebugLogging, .setDebugLogging, .setManagerCallback: throw BluetoothHostError.invalidParameter
         case .startScan(let services, let duplicates):
             try await host.startScan(owner: owner, services: try services.map(Self.uuid), duplicates: duplicates)
         case .filteredScan(let filter, let active, let duplicates):
@@ -357,7 +379,9 @@ private actor PeerSession {
         case .devicePolicyEffect(let device):
             let effect = try await host.devicePolicyEffect(peer: BluetoothPeer(device))
             return .devicePolicyEffect(effect.map(Self.policyEffect))
-        case .setAdminCallback(let enabled): await host.setAdminCallback(owner: owner, enabled: enabled)
+        case .setAdminCallback(let enabled):
+            adminCallbackEnabled = enabled
+            await host.setAdminCallback(owner: owner, enabled: enabled)
         case .getLocalName: return .localName(await host.localName())
         case .setLocalName(let name): try requirePrivilege(); try await host.setLocalName(name)
         case .getRemoteDevice(let device):
@@ -371,7 +395,20 @@ private actor PeerSession {
             try await host.setRemoteAlias(peer: BluetoothPeer(device), alias: alias)
         case .refreshRemoteDevice(let connection):
             return .remoteDevice(Self.deviceInfo(try await host.refreshRemoteDevice(owner: owner, connection: connection)))
-        case .setDeviceCallback(let enabled): try requirePrivilege(); await host.setDeviceCallback(owner: owner, enabled: enabled)
+        case .setDeviceCallback(let enabled):
+            try requirePrivilege()
+            deviceCallbackEnabled = enabled
+            await host.setDeviceCallback(owner: owner, enabled: enabled)
+        case .setConnectionCallback(let enabled):
+            try requirePrivilege()
+            connectionCallbackEnabled = enabled
+            await host.setConnectionCallback(owner: owner, enabled: enabled)
+        case .connectHIDProfile(let device):
+            try requirePrivilege()
+            return .link(Self.link(try await host.connectHIDProfile(peer: BluetoothPeer(device))))
+        case .disconnectHIDProfile(let device):
+            try requirePrivilege()
+            try await host.disconnectHIDProfile(peer: BluetoothPeer(device))
         case .readHIDReport(let device, let service, let type, let id):
             try requirePrivilege()
             return .data(try await host.readHIDReport(peer: BluetoothPeer(device), service: service, type: type, id: id))
@@ -488,6 +525,12 @@ private actor PeerSession {
         case .refreshBatteryInfo: peer.send(IPCEvent.refreshBatteryInfo, event: true)
         case .localNameChanged(let name): peer.send(IPCEvent.localNameChanged(name), event: true)
         case .remoteDeviceChanged(let device): peer.send(IPCEvent.remoteDeviceChanged(Self.deviceInfo(device)), event: true)
+        case .remoteDeviceCleared(let device): peer.send(IPCEvent.remoteDeviceCleared(peer: device.description), event: true)
+        case .connectionObserved(let link): peer.send(IPCEvent.connectionObserved(Self.link(link)), event: true)
+        case .disconnectionObserved(let link, let reason):
+            peer.send(IPCEvent.disconnectionObserved(link: Self.link(link), reason: reason), event: true)
+        case .connectionFailed(let device, let error):
+            peer.send(IPCEvent.connectionFailed(peer: device.description, error: Self.error(error)), event: true)
         case .allowedServicesChanged(let services):
             peer.send(IPCEvent.allowedServicesChanged(services.map(\.rawValue)), event: true)
         case .devicePolicyEffectChanged(let identity, let effect):
