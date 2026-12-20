@@ -39,7 +39,7 @@ if(BLUETOOTHD_SYSTEM_LIBRARY_ROOTS)
     endforeach()
     # Use imported Mach-O library files, without pulling a second Swift
     # compilation graph or statically embedding the packaged dependencies.
-    foreach(module IN LISTS shared_libraries ITEMS Crypto _CryptoExtras SwiftASN1)
+    foreach(module IN LISTS shared_libraries ITEMS Crypto SwiftASN1)
         find_file(BLUETOOTHD_${module}_LIBRARY "lib${module}.dylib"
             PATHS ${BLUETOOTHD_SYSTEM_LIBRARY_ROOTS} PATH_SUFFIXES usr/lib
             NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
@@ -86,7 +86,12 @@ else()
     set(BUILD_SHARED_LIBS OFF)
     set(CMAKE_Swift_LANGUAGE_VERSION 5)
     add_subdirectory("${crypto_source}" "${CMAKE_BINARY_DIR}/deps/swift-crypto" EXCLUDE_FROM_ALL)
-    target_link_libraries(_CryptoExtras PUBLIC SwiftASN1)
+    # CMake releases before 4.4 expect a .swiftmodule from every linked target
+    # whose linker language is Swift, so name the real one for the C libraries.
+    set_target_properties(CCryptoBoringSSL PROPERTIES LINKER_LANGUAGE CXX)
+    set_target_properties(CCryptoBoringSSLShims PROPERTIES LINKER_LANGUAGE C)
+    # The Swift linker does not add the C++ runtime, and BoringSSL throws nothing.
+    target_compile_options(CCryptoBoringSSL PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>")
     set(CMAKE_Swift_LANGUAGE_VERSION 6)
     set(BUILD_SHARED_LIBS ON)
 endif()
@@ -108,7 +113,7 @@ target_include_directories(CDarwinHCI PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/Source
 target_link_libraries(CDarwinHCI PUBLIC "-framework IOKit" "-framework CoreFoundation")
 
 bluetoothd_swift_target(BluetoothHost STATIC)
-target_link_libraries(BluetoothHost PUBLIC Bluetooth BluetoothGAP BluetoothHCI BluetoothGATT Crypto _CryptoExtras)
+target_link_libraries(BluetoothHost PUBLIC Bluetooth BluetoothGAP BluetoothHCI BluetoothGATT Crypto)
 bluetoothd_swift_target(BluetoothTransportDarwin STATIC)
 target_link_libraries(BluetoothTransportDarwin PUBLIC BluetoothHost CDarwinHCI SystemPackage Socket)
 bluetoothd_swift_target(BluetoothIPC STATIC)

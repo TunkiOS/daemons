@@ -35,8 +35,7 @@ let package = Package(
             .product(name: "BluetoothGAP", package: "Bluetooth"),
             .product(name: "BluetoothHCI", package: "Bluetooth"),
             .product(name: "BluetoothGATT", package: "Bluetooth"),
-            .product(name: "Crypto", package: "swift-crypto"),
-            .product(name: "_CryptoExtras", package: "swift-crypto")
+            .product(name: "Crypto", package: "swift-crypto")
         ]),
         .target(name: "CDarwinHCI", linkerSettings: [.linkedFramework("IOKit")]),
         .target(name: "BluetoothTransportDarwin", dependencies: ["BluetoothHost", "CDarwinHCI", .product(name: "SystemPackage", package: "swift-system"), .product(name: "Socket", package: "Socket")], linkerSettings: [

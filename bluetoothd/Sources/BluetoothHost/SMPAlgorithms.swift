@@ -1,6 +1,5 @@
 import Foundation
-import Crypto
-import _CryptoExtras
+import CommonCrypto
 
 /// Bluetooth LE security primitives. Multibyte Bluetooth values are in little-endian
 /// wire order at this interface; the underlying AES library uses big-endian blocks.
@@ -12,9 +11,14 @@ public enum SMPAlgorithms {
 
     private static func block(key: Data, input: Data) throws -> Data {
         guard key.count == 16, input.count == 16 else { throw BluetoothHostError.invalidParameter }
-        var value = Array(input)
-        try AES.permute(&value, key: SymmetricKey(data: key))
-        return Data(value)
+        // CryptoKit has no single-block AES, so the system CommonCrypto provides it.
+        let key = Array(key), input = Array(input)
+        var output = [UInt8](repeating: 0, count: 16)
+        var count = 0
+        let status = CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionECBMode),
+                             key, key.count, nil, input, input.count, &output, output.count, &count)
+        guard status == kCCSuccess, count == output.count else { throw BluetoothHostError.unavailable }
+        return Data(output)
     }
 
     private static func xor(_ lhs: Data, _ rhs: Data) -> Data { Data(zip(lhs, rhs).map { $0 ^ $1 }) }
