@@ -256,11 +256,14 @@ private actor PeerSession {
         case .startScan(let services, let duplicates):
             try await host.startScan(owner: owner, services: try services.map(Self.uuid), duplicates: duplicates)
         case .filteredScan(let filter, let active, let duplicates):
-            let value = try LEScanFilter(services: filter.services.map(Self.uuid), peer: filter.peer.map(BluetoothPeer.init), namePrefix: filter.namePrefix,
-                                         manufacturer: filter.manufacturer, manufacturerData: filter.manufacturerData, manufacturerMask: filter.manufacturerMask,
-                                         serviceDataUUID: filter.serviceDataUUID.map(Self.uuid), serviceData: filter.serviceData, serviceDataMask: filter.serviceDataMask)
-            try await host.startScan(owner: owner, filter: value, duplicates: duplicates, active: active)
+            try await host.startScan(owner: owner, filter: Self.scanFilter(filter), duplicates: duplicates, active: active)
         case .stopScan: try await host.stopScan(owner: owner)
+        case .startAdvertisementMonitor(let filter, let patterns, let active, let high, let low, let timeout, let period):
+            let values = try patterns.map { try LEAdvertisementPattern(type: $0.type, offset: $0.offset, content: $0.content) }
+            return .advertisementMonitor(try await host.startAdvertisementMonitor(owner: owner, filter: Self.scanFilter(filter),
+                                                                                   patterns: values, active: active, highThreshold: high,
+                                                                                   lowThreshold: low, timeout: timeout, samplingPeriod: period))
+        case .stopAdvertisementMonitor(let id): try await host.stopAdvertisementMonitor(owner: owner, id: id)
         case .connect(let peer): return .link(Self.link(try await host.connect(owner: owner, peer: try BluetoothPeer(peer))))
         case .startBackgroundConnection(let peer): try await host.startBackgroundConnection(owner: owner, peer: BluetoothPeer(peer))
         case .stopBackgroundConnection(let peer): try await host.stopBackgroundConnection(owner: owner, peer: BluetoothPeer(peer))
@@ -430,6 +433,12 @@ private actor PeerSession {
                 peer.sendLine("\(advertisement.peer) \(rssi) dBm \(hid)\(advertisement.localName ?? "")\n")
             }
             peer.send(IPCEvent.advertisement(peer: advertisement.peer.description, data: advertisement.data, rssi: advertisement.rssi, name: advertisement.localName, eventType: advertisement.eventType, sid: advertisement.sid), event: true)
+        case .advertisementFound(let id, let report):
+            peer.send(IPCEvent.advertisementFound(id: id, peer: report.peer.description, data: report.data, rssi: report.rssi,
+                                                  name: report.localName, eventType: report.eventType, sid: report.sid), event: true)
+        case .advertisementLost(let id, let report):
+            peer.send(IPCEvent.advertisementLost(id: id, peer: report.peer.description, data: report.data, rssi: report.rssi,
+                                                 name: report.localName, eventType: report.eventType, sid: report.sid), event: true)
         case .connected(let link): peer.send(IPCEvent.connected(Self.link(link)), event: true)
         case .disconnected(let id, let reason): peer.send(IPCEvent.disconnected(connection: id, reason: reason), event: true)
         case .linkUpdated(let id, let update): peer.send(IPCEvent.linkUpdated(connection: id, update: Self.linkUpdate(update)), event: true)
@@ -512,6 +521,12 @@ private actor PeerSession {
     private static func advertising(_ value: IPCAdvertisingParameters) -> LEAdvertisingParameters {
         .init(connectable: value.connectable, scannable: value.scannable, legacy: value.legacy, intervalMin: value.intervalMin, intervalMax: value.intervalMax, primaryPHY: value.primaryPHY, secondaryPHY: value.secondaryPHY, sid: value.sid, includeTransmitPower: value.includeTransmitPower)
     }
+    private static func scanFilter(_ filter: IPCScanFilter) throws -> LEScanFilter {
+        try LEScanFilter(services: filter.services.map(Self.uuid), peer: filter.peer.map(BluetoothPeer.init), namePrefix: filter.namePrefix,
+                         manufacturer: filter.manufacturer, manufacturerData: filter.manufacturerData, manufacturerMask: filter.manufacturerMask,
+                         serviceDataUUID: filter.serviceDataUUID.map(Self.uuid), serviceData: filter.serviceData, serviceDataMask: filter.serviceDataMask)
+    }
+
     private static func policyEffect(_ effect: BluetoothDevicePolicyEffect) -> IPCDevicePolicyEffect {
         IPCDevicePolicyEffect(blockedServices: effect.blockedServices.map(\.rawValue), affected: effect.affected)
     }
