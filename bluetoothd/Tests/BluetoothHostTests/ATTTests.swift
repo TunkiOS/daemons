@@ -1,0 +1,73 @@
+import Foundation
+import Testing
+import Bluetooth
+import BluetoothGATT
+@testable import BluetoothHost
+
+private actor ATTLoopback {
+    private var client: ATTBearer?
+    private var server: ATTBearer?
+    func install(client: ATTBearer, server: ATTBearer) { self.client = client; self.server = server }
+    func toClient(_ data: Data) async { await client?.receive(data) }
+    func toServer(_ data: Data) async { await server?.receive(data) }
+}
+
+@Test func gattDiscoveryAndConcurrentRoles() async throws {
+    let local = try BluetoothPeer("01:02:03:04:05:06/public")
+    let remote = try BluetoothPeer("11:12:13:14:15:16/random")
+    let loopback = ATTLoopback()
+    let database = LocalGATTDatabase()
+    let clientDatabase = LocalGATTDatabase()
+    let owner = UUID()
+    let registration = try await database.register(owner: owner, service: GATTServiceDefinition(uuid: .bit16(0x180d), characteristics: [
+        .init(uuid: .bit16(0x2a37), properties: 0x1a, permissions: 3, value: Data([1])),
+        .init(uuid: .bit16(0x2a37), properties: 0x0a, permissions: 3, value: Data([2]))
+    ]))
+    let reverse = try await clientDatabase.register(owner: UUID(), service: .init(uuid: .bit16(0x180f), characteristics: [
+        .init(uuid: .bit16(0x2a19), properties: 2, permissions: 1, value: Data([99]))
+    ]))
+    let a = ATTBearer(peer: remote, database: clientDatabase, transmit: { await loopback.toServer($0) }, terminate: {})
+    let b = ATTBearer(peer: local, database: database, transmit: { await loopback.toClient($0) }, terminate: {})
+    await loopback.install(client: a, server: b)
+    let client = HostGATTClient(bearer: a)
+    let serverClient = HostGATTClient(bearer: b)
+    #expect(try await a.exchangeMTU() == 247)
+    let services = try await client.services()
+    #expect(services.count == 1)
+    let chars = try await client.characteristics(in: services[0])
+    #expect(chars.count == 2)
+    #expect(chars[0].uuid == chars[1].uuid)
+    #expect(chars[0].valueHandle != chars[1].valueHandle)
+    async let first = client.read(handle: chars[0].valueHandle)
+    async let other = serverClient.read(handle: reverse.characteristics[0])
+    #expect(try await first == Data([1]))
+    #expect(try await other == Data([99]))
+    let long = Data((0..<500).map { UInt8(truncatingIfNeeded: $0) })
+    try await client.write(handle: chars[1].valueHandle, value: long)
+    #expect(try await client.read(handle: chars[1].valueHandle) == long)
+    let descriptors = try await client.descriptors(in: chars[0])
+    let cccd = try #require(descriptors.first { $0.uuid == .bit16(0x2902) })
+    try await client.subscribe(descriptor: cccd.handle, notifications: true, indications: false)
+    let values = await a.updates()
+    var iterator = values.makeAsyncIterator()
+    try await b.notify(handle: registration.characteristics[0], value: Data([7]), confirm: false)
+    #expect(await iterator.next()?.value == Data([7]))
+    await a.close(); await b.close()
+}
+
+@Test func invalidAttributeReturnsATTError() async throws {
+    let peer = try BluetoothPeer("01:02:03:04:05:06")
+    let loopback = ATTLoopback()
+    let a = ATTBearer(peer: peer, database: LocalGATTDatabase(), transmit: { await loopback.toServer($0) }, terminate: {})
+    let b = ATTBearer(peer: peer, database: LocalGATTDatabase(), transmit: { await loopback.toClient($0) }, terminate: {})
+    await loopback.install(client: a, server: b)
+    let client = HostGATTClient(bearer: a)
+    do {
+        _ = try await client.read(handle: 99)
+        Issue.record("Unallocated handle unexpectedly succeeded")
+    } catch let error as ATTErrorResponse {
+        #expect(error.error == .invalidHandle)
+        #expect(error.attributeHandle == 99)
+    }
+    await a.close(); await b.close()
+}
