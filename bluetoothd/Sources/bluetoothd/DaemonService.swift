@@ -186,7 +186,7 @@ private actor PeerSession {
 
     private static func usesHost(_ request: IPCRequest) -> Bool {
         switch request {
-        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter: false
+        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed: false
         default: true
         }
     }
@@ -238,13 +238,21 @@ private actor PeerSession {
         case .setDefaultAdapter(let identifier):
             try requirePrivilege(); try await registry.setDefault(identifier)
             return .success
+        case .getAllowedServices:
+            return .allowedServices(await registry.policy.allowedServices().map(\.rawValue))
+        case .setAllowedServices(let services):
+            try requirePrivilege()
+            try await registry.setAllowedServices(try services.map(Self.uuid))
+            return .success
+        case .isServiceAllowed(let uuid):
+            return .serviceAllowed(try await registry.policy.isAllowed(Self.uuid(uuid)))
         default: break
         }
         guard let host, !switching else { throw BluetoothHostError.unavailable }
         let owner = self.owner
         func gatt(_ id: UUID) async throws -> HostGATTClient { try await host.client(owner: owner, connection: id) }
         switch request {
-        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter: throw BluetoothHostError.invalidParameter
+        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed: throw BluetoothHostError.invalidParameter
         case .startScan(let services, let duplicates):
             try await host.startScan(owner: owner, services: try services.map(Self.uuid), duplicates: duplicates)
         case .filteredScan(let filter, let active, let duplicates):
@@ -325,6 +333,16 @@ private actor PeerSession {
         case .batteryInfo(let peer): return .batteries(await host.batteryInfo(peer: try BluetoothPeer(peer)).map(Self.battery))
         case .reportBattery(let peer, let source, let percentage):
             try requirePrivilege(); try await host.reportBattery(owner: owner, peer: BluetoothPeer(peer), source: source, percentage: percentage)
+        case .setBatteryCallback(let enabled): await host.setBatteryCallback(owner: owner, enabled: enabled)
+        case .registerBatteryProvider: try requirePrivilege(); await host.registerBatteryProvider(owner: owner)
+        case .unregisterBatteryProvider: try requirePrivilege(); await host.unregisterBatteryProvider(owner: owner)
+        case .removeBatteryInfo(let peer, let source):
+            try requirePrivilege(); await host.removeBatteryInfo(owner: owner, peer: try BluetoothPeer(peer), source: source)
+        case .refreshBatteryProviders: await host.refreshBatteryProviders()
+        case .devicePolicyEffect(let device):
+            let effect = try await host.devicePolicyEffect(peer: BluetoothPeer(device))
+            return .devicePolicyEffect(effect.map(Self.policyEffect))
+        case .setAdminCallback(let enabled): await host.setAdminCallback(owner: owner, enabled: enabled)
         case .controllerDiagnostics:
             try requirePrivilege()
             let value = await host.adapter.controller.statistics()
@@ -422,6 +440,13 @@ private actor PeerSession {
         case .advertisingStopped(let handle, let status, let completedEvents): peer.send(IPCEvent.advertisingStopped(handle: handle, status: status, completedEvents: completedEvents), event: true)
         case .suspended(let value): peer.send(IPCEvent.suspended(value), event: true)
         case .battery(let value): peer.send(IPCEvent.battery(Self.battery(value)), event: true)
+        case .batteryInfoChanged(let identity, let readings):
+            peer.send(IPCEvent.batteryInfoChanged(peer: identity.description, readings: readings.map(Self.battery)), event: true)
+        case .refreshBatteryInfo: peer.send(IPCEvent.refreshBatteryInfo, event: true)
+        case .allowedServicesChanged(let services):
+            peer.send(IPCEvent.allowedServicesChanged(services.map(\.rawValue)), event: true)
+        case .devicePolicyEffectChanged(let identity, let effect):
+            peer.send(IPCEvent.devicePolicyEffectChanged(peer: identity.description, effect: Self.policyEffect(effect)), event: true)
         }
     }
 
@@ -487,6 +512,10 @@ private actor PeerSession {
     private static func advertising(_ value: IPCAdvertisingParameters) -> LEAdvertisingParameters {
         .init(connectable: value.connectable, scannable: value.scannable, legacy: value.legacy, intervalMin: value.intervalMin, intervalMax: value.intervalMax, primaryPHY: value.primaryPHY, secondaryPHY: value.secondaryPHY, sid: value.sid, includeTransmitPower: value.includeTransmitPower)
     }
+    private static func policyEffect(_ effect: BluetoothDevicePolicyEffect) -> IPCDevicePolicyEffect {
+        IPCDevicePolicyEffect(blockedServices: effect.blockedServices.map(\.rawValue), affected: effect.affected)
+    }
+
     private static func uuid(_ string: String) throws -> BluetoothUUID {
         guard let value = BluetoothUUID(rawValue: string) else { throw BluetoothHostError.invalidParameter }
         return value
