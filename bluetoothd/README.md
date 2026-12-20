@@ -4,17 +4,19 @@ PureDarwin's userspace Bluetooth host daemon. The daemon opens the USB HCI user 
 
 ## Build
 
-Use Swift 6.2 or later and CMake 3.26 or later. The package builds and tests on macOS. Running the daemon requires PureDarwin and its USB HCI driver.
+Use Swift 6.2 or later, CMake 3.29 or later and Ninja. The package builds and tests on macOS. Running the daemon requires PureDarwin and its USB HCI driver.
 
 ```sh
 swift test --package-path bluetoothd
 swift build --package-path bluetoothd
-cmake -S . -B build -DBLUETOOTHD_PURE_DARWIN=ON
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBLUETOOTHD_PURE_DARWIN=ON
 cmake --build build
 cmake --install build --prefix /path/to/image-root
 ```
 
-CMake supports `BLUETOOTHD_SWIFT_TARGET`, `BLUETOOTHD_SWIFT_SDK`, `BLUETOOTHD_SDK_PATH`, `BLUETOOTHD_TOOLCHAIN`, `BLUETOOTHD_SWIFT_FLAGS` and `BLUETOOTHD_SWIFT_SCRATCH` for an explicit target toolchain. The staged executables are `/usr/sbin/bluetoothd` and `/usr/bin/btutil`. Set `BLUETOOTHD_PURE_DARWIN=ON` to also stage the launchd configuration. Sign the daemon with `Resources/bluetoothd.entitlements` when preparing the system image. An offline image build may set `BLUETOOTHD_VENDOR_PATH` to a directory containing the exact source revisions in `Package.resolved` (`Bluetooth`, `Socket`, `swift-crypto`, `swift-system` and their transitive dependencies). If host build plugins are disabled for cross compilation, generate the assigned-number definitions with the pinned package's host generator before compiling the target.
+The CMake build compiles the daemon and its dependencies directly. For a cross build, set the CMake toolchain's target triples, SDK and compiler flags. Set `BLUETOOTHD_VENDOR_PATH` to the pinned dependency source directory for offline builds. The Bluetooth assigned-number generator runs with the native Swift compiler (`BLUETOOTHD_HOST_SWIFT_COMPILER` and `BLUETOOTHD_HOST_SWIFT_FLAGS`), or supply pre-generated files using `BLUETOOTH_GENERATED_DIR`.
+
+The installation contains `/usr/sbin/bluetoothd`, `/usr/bin/btutil`, and shared Bluetooth, BluetoothGAP, BluetoothGATT, BluetoothHCI, BluetoothSDP, Socket and SystemPackage dylibs under `/usr/lib`. The corresponding Swift modules install under `/usr/lib/swift`. Set `BLUETOOTHD_PURE_DARWIN=ON` to install the launchd configuration and system library install names. Sign the daemon with `Resources/bluetoothd.entitlements` when preparing the system image.
 
 ## LE host interfaces
 
