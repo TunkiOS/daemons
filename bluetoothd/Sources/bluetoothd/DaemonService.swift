@@ -269,9 +269,9 @@ private actor PeerSession {
         case .listBonds: try requirePrivilege(); return .peers(await host.bondedPeers().map(\.description))
         case .exchangeMTU(let id): return .mtu(try await gatt(id).bearer.exchangeMTU())
         case .readRSSI(let id): return .rssi(try await host.adapter.readRSSI(host.link(owner: owner, connection: id)))
+        case .refreshDevice(let id): try await host.refreshDevice(owner: owner, connection: id)
         case .discoverServices(let id, let primary, let uuid):
-            let client = try await gatt(id)
-            let services = if let uuid { try await client.services(uuid: Self.uuid(uuid), primary: primary) } else { try await client.services(primary: primary) }
+            let services = try await host.services(owner: owner, connection: id, primary: primary, uuid: uuid.map(Self.uuid))
             return .services(services.map(Self.service))
         case .discoverIncludedServices(let id, let service): return .services(try await gatt(id).includedServices(in: Self.service(service)).map(Self.service))
         case .discoverCharacteristics(let id, let service):
@@ -416,6 +416,7 @@ private actor PeerSession {
         case .disconnected(let id, let reason): peer.send(IPCEvent.disconnected(connection: id, reason: reason), event: true)
         case .security(let id, let value): peer.send(IPCEvent.security(connection: id, encrypted: value.encrypted, authenticated: value.authenticated, secureConnections: value.secureConnections, keySize: value.keySize), event: true)
         case .value(let id, let value): peer.send(IPCEvent.value(connection: id, handle: value.handle, data: value.value, indication: value.indication), event: true)
+        case .databaseChanged(let id): peer.send(IPCEvent.databaseChanged(connection: id), event: true)
         case .incomingChannel(let connection, let channel, let psm): peer.send(IPCEvent.incomingChannel(connection: connection, channel: channel, psm: psm), event: true)
         case .advertisingStopped(let handle, let status, let completedEvents): peer.send(IPCEvent.advertisingStopped(handle: handle, status: status, completedEvents: completedEvents), event: true)
         case .suspended(let value): peer.send(IPCEvent.suspended(value), event: true)
