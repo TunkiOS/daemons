@@ -1,4 +1,5 @@
 import Foundation
+import Bluetooth
 
 /// Stable controller identity, availability and lifecycle state.
 public struct ManagedBluetoothAdapter: Sendable, Equatable {
@@ -24,6 +25,7 @@ public actor BluetoothAdapterRegistry {
         var host: BluetoothHost?
     }
     private let openHost: OpenHost
+    public let policy: BluetoothAdminPolicy
     private let settingsURL: URL?
     private var settings: Settings
     private var records: [String: Record] = [:]
@@ -33,7 +35,8 @@ public actor BluetoothAdapterRegistry {
     private var previousSnapshot: [ManagedBluetoothAdapter] = []
     private var updating = false
 
-    public init(settingsURL: URL? = nil, openHost: @escaping OpenHost) throws {
+    public init(settingsURL: URL? = nil, policy: BluetoothAdminPolicy = BluetoothAdminPolicy(), openHost: @escaping OpenHost) throws {
+        self.policy = policy
         self.settingsURL = settingsURL
         self.openHost = openHost
         if let settingsURL, FileManager.default.fileExists(atPath: settingsURL.path) {
@@ -163,6 +166,11 @@ public actor BluetoothAdapterRegistry {
             try JSONEncoder().encode(next).write(to: settingsURL, options: .atomic)
         }
         settings = next
+    }
+
+    public func setAllowedServices(_ services: [BluetoothUUID]) async throws {
+        guard try await policy.setAllowedServices(services) else { return }
+        for host in records.values.compactMap(\.host) { await host.applyAdminPolicy() }
     }
 
     public func close() async {
