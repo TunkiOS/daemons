@@ -7,7 +7,12 @@ private actor FakeController: HCITransport {
     var input: [HCIPacket] = []
     var waiter: CheckedContinuation<HCIPacket, any Error>?
     var opened = false
-    func open() async throws -> HCITransportInfo { opened = true; return .init(identifier: 42, vendor: 1, product: 2, release: 3) }
+    var extended = false
+    let identifier: UInt64
+    let address: Data
+    init(identifier: UInt64 = 42, address: Data = Data([6, 5, 4, 3, 2, 1])) { self.identifier = identifier; self.address = address }
+    func useExtendedAdvertising(_ enabled: Bool) { extended = enabled }
+    func open() async throws -> HCITransportInfo { opened = true; return .init(identifier: identifier, vendor: 1, product: 2, release: 3) }
     func receive() async throws -> HCIPacket {
         if !input.isEmpty { return input.removeFirst() }
         guard opened else { throw BluetoothHostError.disconnected }
@@ -18,7 +23,22 @@ private actor FakeController: HCITransport {
         switch packet {
         case .command(let bytes):
             let opcode = bytes.uint16(at: 0)
-            enqueue(.event(Data([0x0e, 4, 1]) + Data(littleEndian: opcode) + Data([0])))
+            let result: Data
+            switch opcode {
+            case 0x1001: result = Data([extended ? 9 : 6, 0, 0, 6, 0, 0, 0, 0])
+            case 0x1009: result = address
+            case 0x2003: result = Data([0, extended ? 0x10 : 0, 0, 0, 0, 0, 0, 0])
+            case 0x2002: result = Data([27, 0, 4])
+            case 0x203a: result = Data([0x40, 0x06])
+            case 0x203b: result = Data([4])
+            case 0x200d, 0x2043:
+                enqueue(.event(Data([0x0f, 4, 0, 1]) + Data(littleEndian: opcode)))
+                let parameters = Data([1, 0, 1, 0, 0, 0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 6, 0, 0, 0, 0xf4, 1, 0])
+                enqueue(.event(Data([0x3e, UInt8(parameters.count)]) + parameters))
+                return
+            default: result = Data()
+            }
+            enqueue(.event(Data([0x0e, UInt8(4 + result.count), 1]) + Data(littleEndian: opcode) + Data([0]) + result))
         case .acl(let bytes):
             let handle = bytes.uint16(at: 0) & 0x0fff
             enqueue(.event(Data([0x13, 5, 1]) + Data(littleEndian: handle) + Data([1, 0])))
@@ -49,4 +69,61 @@ private actor FakeController: HCITransport {
         else { #expect(result == nil) }
     }
     await controller.close()
+}
+
+@Test(arguments: [false, true]) func connectSuspendsAndRestoresScan(extended: Bool) async throws {
+    let fake = FakeController()
+    await fake.useExtendedAdvertising(extended)
+    let adapter = LEAdapter(controller: HCIController(transport: fake))
+    _ = try await adapter.open()
+    try await adapter.setScan(enabled: true)
+    let peer = try BluetoothPeer("11:22:33:44:55:66")
+    let link = try await adapter.connect(peer)
+    #expect(link.peer == peer)
+    try await adapter.setScan(enabled: true)
+    let commands = await fake.packets.compactMap { packet -> Data? in
+        if case .command(let bytes) = packet { return bytes }
+        return nil
+    }
+    let scanOpcode: UInt16 = extended ? 0x2042 : 0x200c
+    let connectOpcode: UInt16 = extended ? 0x2043 : 0x200d
+    let scanStates = commands.filter { $0.uint16(at: 0) == scanOpcode }.map { $0[3] }
+    #expect(scanStates == [1, 0, 1])
+    let create = try #require(commands.first { $0.uint16(at: 0) == connectOpcode })
+    #expect(create[2] == (extended ? 26 : 25))
+    await adapter.close()
+}
+
+@Test func registryKeepsStableAdapterSelectionAcrossReplug() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = directory.appendingPathComponent("adapters.json")
+    let registry = try BluetoothAdapterRegistry(settingsURL: settings) { id in
+        let address = Data([id == 1 ? 1 : 2, 0, 0, 0, 0, 0])
+        let adapter = LEAdapter(controller: HCIController(transport: FakeController(identifier: id, address: address)))
+        _ = try await adapter.open()
+        let store = try BondStore(path: directory.appendingPathComponent("bond-\(id).json"))
+        let host = BluetoothHost(adapter: adapter, store: store)
+        try await host.adoptOpenedController()
+        return host
+    }
+    await registry.refresh(transportIDs: [1, 2])
+    let first = try #require(await registry.snapshot().first { $0.info.transport.identifier == 1 })
+    let second = try #require(await registry.snapshot().first { $0.info.transport.identifier == 2 })
+    #expect(first.isDefault && first.ready && second.ready)
+    try await registry.setDefault(second.identifier)
+    #expect(await registry.defaultIdentifier() == second.identifier)
+    try await registry.setEnabled(false, identifier: second.identifier)
+    #expect(await registry.host(for: second.identifier) == nil)
+    #expect(await registry.defaultIdentifier() == first.identifier)
+    await registry.refresh(transportIDs: [1])
+    await registry.refresh(transportIDs: [1, 3])
+    let replugged = try #require(await registry.snapshot().first { $0.identifier == second.identifier })
+    #expect(replugged.available && !replugged.enabled && !replugged.ready)
+    #expect(replugged.info.transport.identifier == 3)
+    try await registry.setEnabled(true, identifier: second.identifier)
+    #expect(await registry.defaultIdentifier() == second.identifier)
+    #expect(await registry.host(for: second.identifier) != nil)
+    await registry.close()
 }
