@@ -5,11 +5,15 @@
 #include <mach/mach.h>
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOKitLib.h>
 #include <IOKit/IOReturn.h>
 
 typedef struct BluetoothHIDDevice BluetoothHIDDevice;
 typedef IOReturn (*BluetoothHIDOutput)(void *context, uint8_t type, uint8_t reportID, const uint8_t *report, size_t length);
 typedef void (*BluetoothHIDRelease)(void *context);
+
+/// kIOReturnBadArgument is a function-like macro, which Swift cannot import, and the PureDarwin SDK has no Swift overlay for it.
+static const IOReturn BluetoothIOReturnBadArgument = kIOReturnBadArgument;
 
 /// The calling task's port, read through the macro so Swift sees no shared mutable global.
 static inline mach_port_t BluetoothTaskSelf(void) { return mach_task_self(); }
