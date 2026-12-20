@@ -179,6 +179,8 @@ public actor HCIController {
     private var aclLength = 0
     private var listeners: [UUID: AsyncStream<HCIControllerEvent>.Continuation] = [:]
     private var running = false
+    private var diagnostics = HCIDiagnostics()
+    private var trace: HCITrace?
     private var epoch = UUID()
 
     public init(transport: any HCITransport) { self.transport = transport }
@@ -249,6 +251,34 @@ public actor HCIController {
         }
     }
 
+    public func statistics() -> HCIDiagnostics { diagnostics }
+
+    /// Start or stop a bounded capture using a new private file.
+    public func setTrace(path: URL?) throws -> String? {
+        trace = nil
+        diagnostics.tracePath = nil
+        if let path {
+            trace = try HCITrace(path: path)
+            diagnostics.tracePath = path.path
+        }
+        return diagnostics.tracePath
+    }
+
+    private func record(_ packet: HCIPacket, incoming: Bool) {
+        switch packet {
+        case .command: diagnostics.commandsSent &+= 1
+        case .event: diagnostics.eventsReceived &+= 1
+        case .acl:
+            if incoming { diagnostics.aclReceived &+= 1 } else { diagnostics.aclSent &+= 1 }
+        case .overflow: diagnostics.overflows &+= 1
+        case .gone: break
+        }
+        if let trace {
+            do { if try !trace.append(packet, incoming: incoming) { self.trace = nil; diagnostics.tracePath = nil } }
+            catch { self.trace = nil; diagnostics.tracePath = nil; print("Bluetooth packet capture ended: \(error)") }
+        }
+    }
+
     private func dispatchCommand() {
         guard running, pending == nil, commandCredits > 0, !commands.isEmpty else { return }
         let request = commands.removeFirst()
@@ -256,6 +286,7 @@ public actor HCIController {
         commandCredits -= 1
         let generation = epoch
         let packet = HCIPacket.command(Data(littleEndian: request.opcode) + Data([UInt8(request.parameters.count)]) + request.parameters)
+        record(packet, incoming: false)
         timeoutTask = Task { [weak self] in
             do { try await Task.sleep(for: request.timeout) } catch { return }
             await self?.commandExpired(request.id, generation: generation)
@@ -337,6 +368,7 @@ public actor HCIController {
         aclSending = true
         aclCredits -= 1
         outstanding[packet.handle, default: 0] += 1
+        record(.acl(packet.data), incoming: false)
         let generation = epoch
         Task { [weak self, transport] in
             do {
@@ -374,6 +406,7 @@ public actor HCIController {
 
     private func receive(_ packet: HCIPacket, generation: UUID) async {
         guard running, epoch == generation else { return }
+        record(packet, incoming: true)
         do {
             switch packet {
             case .gone: await invalidate(.disconnected)
@@ -417,6 +450,9 @@ public actor HCIController {
     private func invalidate(_ error: BluetoothHostError) async {
         guard running else { return }
         running = false
+        diagnostics.resets &+= 1
+        trace = nil
+        diagnostics.tracePath = nil
         epoch = UUID()
         receiveTask?.cancel()
         receiveTask = nil
