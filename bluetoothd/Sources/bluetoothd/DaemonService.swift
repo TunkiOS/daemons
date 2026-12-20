@@ -66,17 +66,17 @@ private final class PeerConnection: @unchecked Sendable {
 /// One launchd Mach service, with independent resource ownership per XPC connection.
 final class DaemonService: @unchecked Sendable {
     private let listener: xpc_connection_t
-    private let host: BluetoothHost
-    init(host: BluetoothHost) {
-        self.host = host
+    private let registry: BluetoothAdapterRegistry
+    init(registry: BluetoothAdapterRegistry) {
+        self.registry = registry
         listener = xpc_connection_create_mach_service(BluetoothService.machService, nil, UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER))
     }
 
     func start() {
-        xpc_connection_set_event_handler(listener) { [host] event in
+        xpc_connection_set_event_handler(listener) { [registry] event in
             guard xpc_get_type(event) == XPC_TYPE_CONNECTION else { return }
             let peer = PeerConnection(event)
-            let session = PeerSession(peer: peer, host: host)
+            let session = PeerSession(peer: peer, registry: registry)
             let (stream, continuation) = AsyncStream.makeStream(of: Received.self, bufferingPolicy: .bufferingOldest(256))
             xpc_connection_set_event_handler(peer.connection) { message in
                 if let decoded = PeerConnection.decode(message) {
@@ -97,9 +97,17 @@ final class DaemonService: @unchecked Sendable {
 
 private actor PeerSession {
     private let peer: PeerConnection
-    private let host: BluetoothHost
-    private let owner = UUID()
-    private var requests: [UInt64: Task<Void, Never>] = [:]
+    private let registry: BluetoothAdapterRegistry
+    private var host: BluetoothHost?
+    private var owner = UUID()
+    private var selectedAdapter: String?
+    private var registryTask: Task<Void, Never>?
+    private var switching = false
+    private struct RequestTask {
+        let task: Task<Void, Never>
+        let usesHost: Bool
+    }
+    private var requests: [UInt64: RequestTask] = [:]
     private var eventTask: Task<Void, Never>?
     private var legacyTask: Task<Void, Never>?
     private var legacyScan = false
@@ -107,14 +115,65 @@ private actor PeerSession {
     private var serverTransactions: [UUID: CheckedContinuation<Data?, any Error>] = [:]
     private var pairingTransactions: [UUID: CheckedContinuation<PairingAnswer, Never>] = [:]
 
-    init(peer: PeerConnection, host: BluetoothHost) { self.peer = peer; self.host = host }
+    init(peer: PeerConnection, registry: BluetoothAdapterRegistry) { self.peer = peer; self.registry = registry }
 
     func start() async {
-        let events = await host.register(owner)
         // Negotiate the native protocol before handling a legacy probe.
-        peer.send(IPCEvent.adapter(await host.status().map(Self.adapter)), event: true)
-        eventTask = Task { [weak self] in
-            for await event in events { await self?.event(event) }
+        peer.send(IPCEvent.adapter(nil), event: true)
+        let events = await registry.events()
+        await updateAdapters(await registry.snapshot())
+        registryTask = Task { [weak self] in
+            for await snapshot in events { await self?.updateAdapters(snapshot) }
+        }
+    }
+
+    private func updateAdapters(_ snapshot: [ManagedBluetoothAdapter]) async {
+        guard !closed else { return }
+        peer.send(IPCEvent.adapters(snapshot.map(Self.managedAdapter)), event: true)
+        // Existing leases stay on their selected controller even if another
+        // controller becomes the default. Only rebind after loss or selection.
+        if let host, await host.status() != nil { return }
+        let next = await registry.host(for: selectedAdapter)
+        try? await bind(next)
+    }
+
+    private func bind(_ next: BluetoothHost?) async throws {
+        guard !closed, !switching else { throw BluetoothHostError.busy }
+        if host === next { return }
+        switching = true
+        defer { switching = false }
+        let previous = host
+        let previousOwner = owner
+        host = nil
+        eventTask?.cancel()
+        eventTask = nil
+        let operations = requests.values.filter(\.usesHost).map(\.task)
+        for operation in operations { operation.cancel() }
+        legacyTask?.cancel()
+        for continuation in serverTransactions.values { continuation.resume(throwing: ATTError.unlikelyError) }
+        serverTransactions.removeAll()
+        for continuation in pairingTransactions.values { continuation.resume(returning: .reject) }
+        pairingTransactions.removeAll()
+        for operation in operations { await operation.value }
+        await legacyTask?.value
+        await previous?.unregister(previousOwner)
+        guard !closed else { return }
+        owner = UUID()
+        host = next
+        if let next {
+            let boundOwner = owner
+            let events = await next.register(boundOwner)
+            peer.send(IPCEvent.adapter(await next.status().map(Self.adapter)), event: true)
+            eventTask = Task { [weak self] in
+                for await event in events { await self?.event(event, owner: boundOwner) }
+            }
+        } else { peer.send(IPCEvent.adapter(nil), event: true) }
+    }
+
+    private static func usesHost(_ request: IPCRequest) -> Bool {
+        switch request {
+        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter: false
+        default: true
         }
     }
 
@@ -126,8 +185,9 @@ private actor PeerSession {
                 peer.send(IPCError(domain: "ipc", code: 5, message: "Duplicate or excessive request"), id: id, failed: true)
                 return
             }
-            requests[id] = Task { [weak self] in await self?.perform(id, request) }
-        case .cancel(let id): requests[id]?.cancel()
+            let task = Task<Void, Never> { [weak self] in await self?.perform(id, request) }
+            requests[id] = RequestTask(task: task, usesHost: Self.usesHost(request))
+        case .cancel(let id): requests[id]?.task.cancel()
         case .legacy(let command, let address, let seconds, let passkey):
             guard peer.privileged else { peer.sendLine("error: only root may use bluetoothd\n", done: true); return }
             guard legacyTask == nil else { peer.sendLine("error: operation in progress\n", done: true); return }
@@ -150,7 +210,27 @@ private actor PeerSession {
 
     private func execute(_ request: IPCRequest) async throws -> IPCResponse {
         switch request {
-        case .status: return .adapter(await host.status().map(Self.adapter))
+        case .status: return .adapter(await host?.status().map(Self.adapter))
+        case .listAdapters: return .adapters(await registry.snapshot().map(Self.managedAdapter))
+        case .selectAdapter(let identifier):
+            let next = await registry.host(for: identifier)
+            if identifier != nil, next == nil { throw BluetoothHostError.unavailable }
+            try await bind(next)
+            selectedAdapter = identifier
+            return .adapter(await next?.status().map(Self.adapter))
+        case .setAdapterEnabled(let identifier, let enabled):
+            try requirePrivilege(); try await registry.setEnabled(enabled, identifier: identifier)
+            return .success
+        case .setDefaultAdapter(let identifier):
+            try requirePrivilege(); try await registry.setDefault(identifier)
+            return .success
+        default: break
+        }
+        guard let host, !switching else { throw BluetoothHostError.unavailable }
+        let owner = self.owner
+        func gatt(_ id: UUID) async throws -> HostGATTClient { try await host.client(owner: owner, connection: id) }
+        switch request {
+        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter: throw BluetoothHostError.invalidParameter
         case .startScan(let services, let duplicates):
             try await host.startScan(owner: owner, services: try services.map(Self.uuid), duplicates: duplicates)
         case .stopScan: try await host.stopScan(owner: owner)
@@ -159,7 +239,7 @@ private actor PeerSession {
         case .pair(let peer, let passkey, let authenticated, let systemHID):
             try requirePrivilege()
             if let passkey, passkey >= 1_000_000 { throw BluetoothHostError.invalidParameter }
-            let options = PairingOptions(io: .keyboardDisplay, authenticated: authenticated) { [weak self] prompt in
+            let options = PairingOptions(io: .keyboardDisplay, authenticated: authenticated, fixedPasskey: passkey) { [weak self] prompt in
                 if case .enterPasskey = prompt, let passkey { return .passkey(passkey) }
                 return await self?.pairingPrompt(prompt) ?? .reject
             }
@@ -178,14 +258,14 @@ private actor PeerSession {
             return .characteristics(result.map { IPCCharacteristic(uuid: $0.uuid.rawValue, declarationHandle: $0.declarationHandle, valueHandle: $0.valueHandle, endHandle: $0.endHandle, properties: $0.properties) })
         case .discoverDescriptors(let id, let characteristic):
             let value = RemoteGATTCharacteristic(uuid: try Self.uuid(characteristic.uuid), declarationHandle: characteristic.declarationHandle, valueHandle: characteristic.valueHandle, endHandle: characteristic.endHandle, properties: characteristic.properties)
-            return .descriptors(try await gatt(id).descriptors(in: value).map { IPCDescriptor(uuid: $0.uuid.rawValue, handle: $0.handle) })
+            return .descriptors(try await host.descriptors(owner: owner, connection: id, characteristic: value).map { IPCDescriptor(uuid: $0.uuid.rawValue, handle: $0.handle) })
         case .read(let id, let handle, let offset): return .data(try await gatt(id).read(handle: handle, offset: offset))
         case .readByType(let id, let uuid, let start, let end): return .values(try await gatt(id).readByType(uuid: Self.uuid(uuid), start: start, end: end).map { IPCValue(handle: $0.handle, value: $0.value) })
         case .readMultiple(let id, let handles, let variableLength): return .data(try await gatt(id).readMultiple(handles: handles, variableLength: variableLength))
-        case .write(let id, let handle, let value, let offset, let withResponse): try await gatt(id).write(handle: handle, value: value, withResponse: withResponse, offset: offset)
+        case .write(let id, let handle, let value, let offset, let withResponse): try await host.write(owner: owner, connection: id, handle: handle, value: value, offset: offset, withResponse: withResponse)
         case .reliableWrite(let id, let writes): try await gatt(id).reliableWrite(writes.map { RemoteGATTWrite(handle: $0.handle, offset: $0.offset, value: $0.value) })
         case .signedWrite(let id, let handle, let value): try await gatt(id).signedWrite(handle: handle, value: value)
-        case .subscribe(let id, let descriptor, let notifications, let indications): try await gatt(id).subscribe(descriptor: descriptor, notifications: notifications, indications: indications)
+        case .subscribe(let id, let descriptor, let notifications, let indications): try await host.subscribe(owner: owner, connection: id, descriptor: descriptor, notifications: notifications, indications: indications)
         case .publish(let service, let dynamic):
             let handler: GATTServerHandler?
             if dynamic {
@@ -225,6 +305,16 @@ private actor PeerSession {
         case .setPHY(let connection, let tx, let rx, let options): try await host.adapter.setPHY(host.link(owner: owner, connection: connection), tx: tx, rx: rx, options: options)
         case .setDataLength(let connection, let octets, let time): try await host.adapter.setDataLength(host.link(owner: owner, connection: connection), octets: octets, time: time)
         case .openEnhancedBearers(let connection, let count): return .enhancedBearers(try await host.openEnhancedBearers(owner: owner, connection: connection, count: count))
+        case .registerPairingAgent(let io, let authenticated):
+            try requirePrivilege()
+            guard let capabilities = PairingIO(rawValue: io) else { throw BluetoothHostError.invalidParameter }
+            let options = PairingOptions(io: capabilities, authenticated: authenticated) { [weak self] prompt in
+                await self?.pairingPrompt(prompt) ?? .reject
+            }
+            try await host.configurePairing(owner: owner, options: options)
+        case .unregisterPairingAgent:
+            try requirePrivilege()
+            try await host.configurePairing(owner: owner, options: nil)
         case .pairingAnswer(let transaction, let accepted, let passkey):
             guard let continuation = pairingTransactions.removeValue(forKey: transaction) else { throw BluetoothHostError.invalidHandle }
             if accepted, let passkey, passkey < 1_000_000 { continuation.resume(returning: .passkey(passkey)) }
@@ -233,7 +323,6 @@ private actor PeerSession {
         return .success
     }
 
-    private func gatt(_ id: UUID) async throws -> HostGATTClient { try await host.client(owner: owner, connection: id) }
     private func requirePrivilege() throws { guard peer.privileged else { throw BluetoothHostError.unauthorized } }
 
     private func serverRequest(_ request: GATTServerRequest) async throws -> Data? {
@@ -275,7 +364,8 @@ private actor PeerSession {
 
     private func expirePairing(_ id: UUID) { pairingTransactions.removeValue(forKey: id)?.resume(returning: .reject) }
 
-    private func event(_ event: BluetoothHostEvent) {
+    private func event(_ event: BluetoothHostEvent, owner: UUID) {
+        guard !closed, owner == self.owner else { return }
         switch event {
         case .adapter(let adapter): peer.send(IPCEvent.adapter(adapter.map(Self.adapter)), event: true)
         case .advertisement(let advertisement):
@@ -296,6 +386,8 @@ private actor PeerSession {
     private func legacy(_ command: String, address: String?, seconds: Int64, passkey: Int64?) async {
         defer { legacyTask = nil; legacyScan = false; peer.sendLine("", done: true) }
         do {
+            guard let host, !switching else { peer.sendLine("error: no controller\n"); return }
+            let owner = self.owner
             switch command {
             case "status":
                 if let status = await host.legacyStatus() { peer.sendLine(status + "\n") }
@@ -335,17 +427,19 @@ private actor PeerSession {
     func close() async {
         guard !closed else { return }
         closed = true
-        for request in requests.values { request.cancel() }
+        for request in requests.values { request.task.cancel() }
         requests.removeAll()
         legacyTask?.cancel()
         legacyTask = nil
         eventTask?.cancel()
         eventTask = nil
+        registryTask?.cancel()
+        registryTask = nil
         for continuation in serverTransactions.values { continuation.resume(throwing: ATTError.unlikelyError) }
         serverTransactions.removeAll()
         for continuation in pairingTransactions.values { continuation.resume(returning: .reject) }
         pairingTransactions.removeAll()
-        await host.unregister(owner)
+        await host?.unregister(owner)
     }
 
     private static func advertising(_ value: IPCAdvertisingParameters) -> LEAdvertisingParameters {
@@ -357,6 +451,10 @@ private actor PeerSession {
     }
     private static func adapter(_ value: LEControllerInfo) -> IPCAdapter {
         IPCAdapter(identifier: value.transport.identifier, address: value.address.description, vendor: value.transport.vendor, product: value.transport.product, features: value.features)
+    }
+    private static func managedAdapter(_ value: ManagedBluetoothAdapter) -> IPCManagedAdapter {
+        IPCManagedAdapter(identifier: value.identifier, adapter: adapter(value.info), available: value.available,
+                          enabled: value.enabled, ready: value.ready, isDefault: value.isDefault)
     }
     private static func link(_ value: LELink) -> IPCLink { IPCLink(identifier: value.identifier, peer: value.peer.description, central: value.central) }
     private static func service(_ value: RemoteGATTService) -> IPCService { IPCService(uuid: value.uuid.rawValue, handle: value.handle, endHandle: value.endHandle, primary: value.primary) }
