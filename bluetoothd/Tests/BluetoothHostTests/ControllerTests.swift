@@ -370,6 +370,10 @@ private actor FakeController: HCITransport {
     try await host.setRemoteAlias(peer: peer, alias: "Keyboard")
     let devices = await host.remoteDevices()
     #expect(devices.count == 1 && devices.first?.alias == "Keyboard")
+    try await host.setTabletMode(true)
+    #expect(!(await host.remoteDevice(peer: peer).wakeAllowed))
+    try await host.setTabletMode(false)
+    #expect(await host.remoteDevice(peer: peer).wakeAllowed)
     let reopened = try BondStore(path: file)
     #expect(await reopened.localName() == "Bluetooth Test")
     #expect(await reopened.alias(for: peer) == "Keyboard")
@@ -553,5 +557,23 @@ private final class LogRecorder: @unchecked Sendable {
     }
     #expect(commands.map { $0[3] } == [1, 0])
     #expect(await store.bond(for: peer)?.systemHID == true)
+    await host.close()
+}
+
+@Test func clearServicesRemovesOnlyTheRequestingOwnersDatabase() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: FakeController())),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    _ = try await host.open()
+    let first = UUID(), second = UUID()
+    let included = try await host.publish(owner: first, service: .init(uuid: .bit16(0x180f), primary: false, characteristics: []))
+    let parent = try await host.publish(owner: first, service: .init(uuid: .bit16(0x180d), characteristics: [], includedServices: [included.handle]))
+    let other = try await host.publish(owner: second, service: .init(uuid: .bit16(0x181a), characteristics: []))
+    try await host.clearServices(owner: first)
+    let attributes = await host.database.attributes(start: 1, end: 0xffff)
+    #expect(!attributes.contains { $0.handle == included.handle || $0.handle == parent.handle })
+    #expect(attributes.contains { $0.handle == other.handle })
+    try await host.clearServices(owner: second)
     await host.close()
 }
