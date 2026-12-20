@@ -51,5 +51,5 @@ add_custom_target(bluetoothd-test
 install(PROGRAMS "${_products}/bluetoothd" DESTINATION usr/sbin)
 install(PROGRAMS "${_products}/btutil" DESTINATION usr/bin)
 if(BLUETOOTHD_PURE_DARWIN)
-    install(FILES Resources/org.puredarwin.bluetoothd.plist DESTINATION System/Library/LaunchDaemons)
+    install(FILES Resources/org.pureswift.bluetoothd.plist DESTINATION System/Library/LaunchDaemons)
 endif()
