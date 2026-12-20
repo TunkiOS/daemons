@@ -69,8 +69,9 @@ final class DaemonService: @unchecked Sendable {
     private let registry: BluetoothAdapterRegistry
     init(registry: BluetoothAdapterRegistry) {
         self.registry = registry
-        listeners = [BluetoothService.machService, BluetoothService.legacyMachService].map {
-            xpc_connection_create_mach_service($0, nil, UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER))
+        let names = [BluetoothService.machService, BluetoothService.legacyMachService]
+        listeners = names.map { name in
+            name.withCString { xpc_connection_create_mach_service($0, nil, UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER)) }
         }
     }
 
