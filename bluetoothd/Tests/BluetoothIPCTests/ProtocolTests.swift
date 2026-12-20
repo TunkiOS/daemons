@@ -1,5 +1,5 @@
 import Testing
-import BluetoothIPC
+@testable import BluetoothIPC
 
 @Test func serviceIdentifier() {
     #expect(BluetoothService.machService == "org.pureswift.bluetoothd")
@@ -7,22 +7,55 @@ import BluetoothIPC
 }
 
 import Foundation
-import XPC
+import Socket
 
 @Test func propertyListWireRoundTrip() throws {
     let link = UUID()
     let value = Data([0, 1, 255])
     let request = IPCRequest.write(connection: link, handle: 42, value: value, offset: 0, withResponse: true)
-    let message = try BluetoothXPC.request(request, id: 7)
-    #expect(xpc_dictionary_get_uint64(message, "request") == 7)
+    var message = try BluetoothXPC.request(request, id: 7)
+    #expect(message["request"] == .uint64(7))
     #expect(try BluetoothXPC.payload(IPCRequest.self, from: message) == request)
-    var length = 0
-    let bytes = try #require(xpc_dictionary_get_data(message, "payload", &length))
-    let dictionary = try #require(PropertyListSerialization.propertyList(from: Data(bytes: bytes, count: length), format: nil) as? [String: [String: Any]])
+    guard case .data(let bytes)? = message["payload"] else { Issue.record("Missing payload"); return }
+    let dictionary = try #require(PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: [String: Any]])
     #expect(dictionary["write"]?["value"] as? Data == value)
     #expect(dictionary["write"]?["connection"] as? String == link.uuidString)
-    try BluetoothXPC.setPayload(IPCEvent.adapter(nil), on: message)
+    try BluetoothXPC.setPayload(IPCEvent.adapter(nil), on: &message)
     #expect(try BluetoothXPC.payload(IPCEvent.self, from: message) == .adapter(nil))
-    try BluetoothXPC.setPayload(IPCResponse.success, on: message)
+    try BluetoothXPC.setPayload(IPCResponse.success, on: &message)
     #expect(try BluetoothXPC.payload(IPCResponse.self, from: message) == .success)
+}
+
+
+// Exercise the daemon's existing ID-correlated wire protocol through a real
+// native XPC connection, including events interleaved with replies.
+@Test func nativeTransportSession() async throws {
+    let listener = XPCTransportListener()
+    let connections = await listener.connections()
+    let transport = XPCTransportConnection(endpoint: try await listener.endpoint())
+    let client = BluetoothClient(connection: transport)
+    let clientEvents = await client.events()
+    async let reply = client.request(.status)
+    var peers = connections.makeAsyncIterator()
+    let peer = try #require(await peers.next())
+    var events = await peer.events().makeAsyncIterator()
+    guard case .message(let incoming)? = await events.next() else {
+        Issue.record("Expected a native request")
+        await client.close(); await peer.close(); await listener.close()
+        return
+    }
+    #expect(try BluetoothXPC.payload(IPCRequest.self, from: incoming.dictionary) == .status)
+    let id = try #require(incoming.dictionary.bluetoothUnsigned("request"))
+    var event: XPCMessageDictionary = ["version": .uint64(BluetoothService.version), "request": .uint64(0), "event": .bool(true)]
+    try BluetoothXPC.setPayload(IPCEvent.adapter(nil), on: &event)
+    try await peer.send(event)
+    var result: XPCMessageDictionary = ["version": .uint64(BluetoothService.version), "request": .uint64(id)]
+    try BluetoothXPC.setPayload(IPCResponse.adapter(nil), on: &result)
+    try await peer.send(result)
+    var received = clientEvents.makeAsyncIterator()
+    #expect(await received.next() == .adapter(nil))
+    #expect(try await reply == .adapter(nil))
+    await client.close()
+    await peer.close()
+    await listener.close()
 }
