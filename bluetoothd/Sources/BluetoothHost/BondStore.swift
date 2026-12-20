@@ -52,6 +52,8 @@ public actor BondStore {
         var identityKey: Data
         var bonds: [BluetoothBond] = []
         var subscriptions: [BondSubscription] = []
+        var localName: String?
+        var aliases: [String: String]?
     }
 
     private let path: URL
@@ -81,6 +83,39 @@ public actor BondStore {
 
     public func identityKey() -> Data { document.identityKey }
     public func bonds() -> [BluetoothBond] { document.bonds }
+
+    public func localName() -> String? { document.localName }
+
+    public func setLocalName(_ name: String) throws {
+        guard !name.isEmpty, name.utf8.count <= 248 else { throw BluetoothHostError.invalidParameter }
+        var next = document
+        next.localName = name
+        try Self.save(next, to: path)
+        document = next
+    }
+
+    public func alias(for peer: BluetoothPeer) -> String? {
+        let identity = bond(for: peer)?.peer ?? peer
+        return document.aliases?[identity.description]
+    }
+
+    public func aliasPeers() -> [BluetoothPeer] {
+        (document.aliases ?? [:]).keys.compactMap { try? BluetoothPeer($0) }
+    }
+
+    public func setAlias(_ alias: String?, peer: BluetoothPeer) throws {
+        guard (alias?.utf8.count ?? 0) <= 248 else { throw BluetoothHostError.invalidParameter }
+        let identity = bond(for: peer)?.peer ?? peer
+        var next = document
+        var aliases = next.aliases ?? [:]
+        if let alias, !alias.isEmpty {
+            guard aliases[identity.description] != nil || aliases.count < 512 else { throw BluetoothHostError.insufficientResources }
+            aliases[identity.description] = alias
+        } else { aliases.removeValue(forKey: identity.description) }
+        next.aliases = aliases
+        try Self.save(next, to: path)
+        document = next
+    }
 
     public func bond(for peer: BluetoothPeer) -> BluetoothBond? {
         if let exact = document.bonds.first(where: { $0.peer.address == peer.address && $0.peer.type & 1 == peer.type & 1 }) { return exact }
@@ -183,6 +218,10 @@ public actor BondStore {
     private static func validate(_ document: Document, capacity: Int) throws {
         guard document.version == 1, document.identityKey.count == 16, document.bonds.count <= capacity,
               Set(document.bonds.map(\.peer)).count == document.bonds.count, document.subscriptions.count <= 1024 else { throw BluetoothHostError.invalidPacket }
+        guard (document.localName?.utf8.count ?? 0) <= 248,
+              (document.aliases?.count ?? 0) <= 512,
+              (document.aliases ?? [:]).allSatisfy({ (try? BluetoothPeer($0.key)) != nil && $0.value.utf8.count <= 248 })
+        else { throw BluetoothHostError.invalidPacket }
         for bond in document.bonds {
             guard bond.peer.type <= 3 else { throw BluetoothHostError.invalidPacket }
             for key in [bond.peerKey, bond.localKey].compactMap({ $0 }) {
