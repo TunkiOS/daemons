@@ -61,7 +61,7 @@ private actor ControllerBonds {
                     throw error
                 }
             }
-            let service = DaemonService(registry: registry)
+            let service = try DaemonService(registry: registry)
             service.start()
             while !Task.isCancelled {
                 await registry.refresh(transportIDs: USBHCITransport.controllers())
