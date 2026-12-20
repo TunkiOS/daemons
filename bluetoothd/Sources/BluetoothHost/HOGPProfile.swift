@@ -142,7 +142,7 @@ public actor HOGPProfile {
     }
 
     /// Forward a report or invalidate and rebuild the profile after Service Changed.
-    public func value(_ update: GATTValueUpdate) async throws {
+    public func value(_ update: GATTValueUpdate, forwardInput: Bool = true) async throws {
         if update.handle == serviceChangedHandle {
             guard !refreshing else { return }
             refreshing = true
@@ -151,7 +151,7 @@ public actor HOGPProfile {
             try await connect()
             return
         }
-        guard update.value.count <= 512 else { return }
+        guard forwardInput, update.value.count <= 512 else { return }
         for device in devices {
             guard let report = device.reports.first(where: { $0.type == 1 && $0.handle == update.handle }) else { continue }
             let value = report.id == 0 ? update.value : Data([report.id]) + update.value
