@@ -16,7 +16,7 @@ cmake --install build --prefix /path/to/image-root
 
 The CMake build compiles the daemon and its dependencies directly. For a cross build, set the CMake toolchain's target triples, SDK and compiler flags. Set `BLUETOOTHD_VENDOR_PATH` to the pinned dependency source directory for offline builds. The Bluetooth assigned-number generator runs with the native Swift compiler (`BLUETOOTHD_HOST_SWIFT_COMPILER` and `BLUETOOTHD_HOST_SWIFT_FLAGS`), or supply pre-generated files using `BLUETOOTH_GENERATED_DIR`.
 
-The installation contains `/usr/sbin/bluetoothd`, `/usr/bin/btutil`, and shared Bluetooth, BluetoothGAP, BluetoothGATT, BluetoothHCI, BluetoothSDP, Socket and SystemPackage dylibs under `/usr/lib`. The corresponding Swift modules install under `/usr/lib/swift`. Set `BLUETOOTHD_PURE_DARWIN=ON` to install the launchd configuration and system library install names. Sign the daemon with `Resources/bluetoothd.entitlements` when preparing the system image.
+The standalone installation contains `/usr/sbin/bluetoothd`, `/usr/bin/btutil`, and shared Bluetooth, BluetoothGAP, BluetoothGATT, BluetoothHCI, BluetoothSDP, Socket and SystemPackage dylibs under `/usr/lib`. The corresponding Swift modules install under `/usr/lib/swift`. System images set `BLUETOOTHD_SYSTEM_LIBRARY_ROOTS` to the installed dependency package prefixes. In that mode CMake links the packaged libraries directly and installs only the daemon and utility. Set `BLUETOOTHD_PURE_DARWIN=ON` to install the launchd configuration and system library install names. Sign the daemon with `Resources/bluetoothd.entitlements` when preparing the system image.
 
 ## LE host interfaces
 
