@@ -90,12 +90,12 @@
         {"method": "OnDiscoverableChanged", "phase": 2, "status": "deferred"},
         {"method": "OnDeviceFound", "phase": 1, "status": "present", "native": "advertisement"},
         {"method": "OnDeviceCleared", "phase": 1, "status": "present", "native": "remoteDeviceCleared; 30-second freshness check retains bonded and connected peers"},
-        {"method": "OnDeviceKeyMissing", "phase": 1, "status": "partial", "native": "security failures; no dedicated event"},
+        {"method": "OnDeviceKeyMissing", "phase": 1, "status": "present", "native": "deviceKeyMissing on unmatched key request or controller key-missing status"},
         {"method": "OnDiscoveringChanged", "phase": 1, "status": "present", "native": "discoveryChanged; explicit device callback"},
         {"method": "OnSspRequest", "phase": 1, "status": "present", "native": "pairingPrompt"},
         {"method": "OnPinRequest", "phase": 2, "status": "deferred"},
         {"method": "OnPinDisplay", "phase": 2, "status": "deferred"},
-        {"method": "OnBondStateChanged", "phase": 1, "status": "partial", "native": "security event; no dedicated bond state machine event"},
+        {"method": "OnBondStateChanged", "phase": 1, "status": "present", "native": "bondStateChanged including deferred HID persistence and removal"},
         {"method": "OnSdpSearchComplete", "phase": 2, "status": "deferred"},
         {"method": "OnSdpRecordCreated", "phase": 2, "status": "deferred"}
       ]
@@ -134,7 +134,7 @@
         {"method": "CancelBondProcess", "phase": 1, "status": "partial", "native": "request cancellation"},
         {"method": "RemoveBond", "phase": 1, "status": "present", "native": "removeBond"},
         {"method": "GetBondedDevices", "phase": 1, "status": "present", "native": "listBonds"},
-        {"method": "GetBondState", "phase": 1, "status": "partial", "native": "listBonds and security events"},
+        {"method": "GetBondState", "phase": 1, "status": "present", "native": "bondState query reports bonding, bonded or notBonded"},
         {"method": "SetPin", "phase": 2, "status": "deferred"},
         {"method": "SetPasskey", "phase": 1, "status": "present", "native": "pairingAnswer"},
         {"method": "SetPairingConfirmation", "phase": 1, "status": "present", "native": "pairingAnswer"},
