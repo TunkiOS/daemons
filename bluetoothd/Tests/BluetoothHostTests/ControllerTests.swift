@@ -600,3 +600,30 @@ private final class LogRecorder: @unchecked Sendable {
     #expect(try await host.publishChannel(owner: second, secure: false) == allocated)
     await host.unregister(second)
 }
+
+@Test func manualChannelAcceptanceIsOwnedByTheListener() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: FakeController())),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    let owner = UUID(), other = UUID()
+    let psm = try await host.publishChannel(owner: owner, secure: false)
+    await #expect(throws: BluetoothHostError.unauthorized) {
+        try await host.setChannelAcceptance(owner: other, psm: psm, manual: true)
+    }
+    try await host.setChannelAcceptance(owner: owner, psm: psm, manual: true)
+    // No incoming request is pending, so neither session may answer.
+    await #expect(throws: BluetoothHostError.unauthorized) {
+        try await host.answerChannel(owner: owner, channel: UUID(), accepted: true)
+    }
+    await host.unregister(owner)
+}
+
+@Test func idleRemoteDeviceIsNotConnecting() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: FakeController())),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    let device = await host.remoteDevice(peer: try BluetoothPeer("11:22:33:44:55:66"))
+    #expect(!device.connected && !device.connecting)
+}
