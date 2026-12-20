@@ -196,6 +196,7 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case subscribe(connection: UUID, descriptor: UInt16, notifications: Bool, indications: Bool)
     case publish(service: IPCServiceDefinition, dynamic: Bool)
     case unpublish(handle: UInt16)
+    case clearServices
     case advertise(data: Data, scanResponse: Data, connectable: Bool)
     case stopAdvertising
     case notify(connection: UUID, handle: UInt16, value: Data, confirm: Bool)
@@ -241,6 +242,8 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case refreshRemoteDevice(connection: UUID)
     case setDeviceCallback(enabled: Bool)
     case setManagerCallback(enabled: Bool)
+    case setTabletMode(enabled: Bool)
+    case getTabletMode
     case setConnectionCallback(enabled: Bool)
     case connectHIDProfile(peer: String)
     case disconnectHIDProfile(peer: String)
@@ -293,6 +296,7 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case diagnostics(IPCControllerDiagnostics)
     case logLevel(UInt8)
     case debugLogging(Bool)
+    case tabletMode(Bool)
     case capturePath(String?)
 }
 
@@ -315,6 +319,7 @@ public enum IPCEvent: Codable, Sendable, Equatable {
     case connected(IPCLink)
     case disconnected(connection: UUID, reason: UInt8)
     case linkUpdated(connection: UUID, update: IPCLinkUpdate)
+    case mtuChanged(connection: UUID, mtu: UInt16)
     case security(connection: UUID, encrypted: Bool, authenticated: Bool, secureConnections: Bool, keySize: UInt8)
     case value(connection: UUID, handle: UInt16, data: Data, indication: Bool)
     case databaseChanged(connection: UUID)
