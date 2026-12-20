@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import Bluetooth
+import BluetoothGATT
 @testable import BluetoothHost
 
 private actor FakeController: HCITransport {
@@ -326,5 +327,49 @@ private actor FakeController: HCITransport {
     }
     #expect(commands.map { $0[3] } == [1, 0])
     await host.unregister(first)
+    await host.close()
+}
+
+@Test func localNameAndRemoteDevicePropertiesPersist() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("keys.json")
+    let store = try BondStore(path: file)
+    let fake = FakeController()
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: fake)), store: store)
+    _ = try await host.open()
+    let peer = try BluetoothPeer("11:22:33:44:55:66")
+    let owner = UUID()
+    let stream = await host.register(owner)
+    await host.setDeviceCallback(owner: owner, enabled: true)
+    try await host.setLocalName("Bluetooth Test")
+    let gap = await host.database.attributes(start: 1, end: 0xffff)
+    let nameAttribute = try #require(gap.first { $0.uuid == .bit16(0x2a00) })
+    let data = try await host.database.read(peer: peer, handle: nameAttribute.handle, offset: 0, maximumLength: 248,
+                                            security: LinkSecurity())
+    #expect(String(data: data, encoding: .utf8) == "Bluetooth Test")
+    let advertisement = Data([3, 3, 0x12, 0x18, 5, 9, 0x54, 0x65, 0x73, 0x74, 3, 0x19, 0xc1, 0x03])
+    let report = Data([0x02, 1, 0, 0, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, UInt8(advertisement.count)]) + advertisement + Data([0xd0])
+    await fake.enqueue(.event(Data([0x3e, UInt8(report.count)]) + report))
+    var iterator = stream.makeAsyncIterator()
+    var received = false
+    while let event = await iterator.next() {
+        if case .remoteDeviceChanged(let device) = event {
+            #expect(device.peer == peer && device.name == "Test" && device.appearance == 0x03c1)
+            #expect(device.rssi == -48 && device.wakeAllowed)
+            received = true
+            break
+        }
+    }
+    #expect(received)
+    try await host.setRemoteAlias(peer: peer, alias: "Keyboard")
+    let devices = await host.remoteDevices()
+    #expect(devices.count == 1 && devices.first?.alias == "Keyboard")
+    let reopened = try BondStore(path: file)
+    #expect(await reopened.localName() == "Bluetooth Test")
+    #expect(await reopened.alias(for: peer) == "Keyboard")
+    try await host.setRemoteAlias(peer: peer, alias: nil)
+    #expect(await store.alias(for: peer) == nil)
+    await host.unregister(owner)
     await host.close()
 }
