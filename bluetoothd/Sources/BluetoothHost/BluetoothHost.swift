@@ -31,6 +31,7 @@ public enum BluetoothHostEvent: Sendable {
     case connected(LELink)
     case disconnected(UUID, UInt8)
     case linkUpdated(UUID, LELinkUpdate)
+    case mtuChanged(UUID, UInt16)
     case security(UUID, LinkSecurity)
     case value(UUID, GATTValueUpdate)
     case databaseChanged(UUID)
@@ -152,8 +153,13 @@ public actor BluetoothHost {
     private var enabledAdvertisingSets: [UInt8: (duration: UInt16, events: UInt8)] = [:]
     private var enabledPeriodicSets: Set<UInt8> = []
     private var suspended = false
+    private var tabletMode = false
     private var advertisingConnectionOwners: [UInt16: UUID] = [:]
     private var publishedServices: [UInt16: UUID] = [:]
+    private var publicationOperations: [UUID: Int] = [:]
+    private var clearingServices: Set<UUID> = []
+    private var unregisteringOwners: Set<UUID> = []
+    private var publicationWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     private var batteries: [BluetoothPeer: [String: BluetoothBatteryInfo]] = [:]
     private let serviceChangedOwner = UUID()
     private var batteryHandles: [UUID: [UInt16: String]] = [:]
@@ -259,6 +265,8 @@ public actor BluetoothHost {
     }
 
     public func unregister(_ owner: UUID) async {
+        guard unregisteringOwners.insert(owner).inserted else { return }
+        defer { unregisteringOwners.remove(owner) }
         eventsByOwner.removeValue(forKey: owner)?.finish()
         scans.removeValue(forKey: owner)
         scanTimers.removeValue(forKey: owner)?.cancel()
@@ -270,6 +278,9 @@ public actor BluetoothHost {
         deviceCallbacks.remove(owner)
         connectionCallbacks.remove(owner)
         unregisterBatteryProvider(owner: owner)
+        if publicationOperations[owner] != nil {
+            await withCheckedContinuation { publicationWaiters[owner] = $0 }
+        }
         publishedServices = publishedServices.filter { $0.value != owner }
         if advertiseOwner == owner { try? await stopAdvertising(owner: owner) }
         for handle in advertisingOwners.keys.filter({ advertisingOwners[$0] == owner }) { try? await removeAdvertisingSet(owner: owner, handle: handle) }
@@ -530,6 +541,16 @@ public actor BluetoothHost {
         } else { try await client(owner: owner, connection: connection).write(handle: handle, value: value, withResponse: withResponse, offset: offset) }
     }
 
+    public func exchangeMTU(owner: UUID, connection: UUID) async throws -> UInt16 {
+        guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.unauthorized }
+        return try await context.bearer.exchangeMTU()
+    }
+
+    private func mtuChanged(connection: UUID, mtu: UInt16) {
+        guard let context = connections[connection] else { return }
+        for owner in context.owners { emit(.mtuChanged(connection, mtu), to: owner) }
+    }
+
     public func client(owner: UUID, connection: UUID) throws -> HostGATTClient {
         guard var context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.unauthorized }
         let clients = [context.client] + context.enhanced.values.map(\.client)
@@ -707,7 +728,7 @@ public actor BluetoothHost {
         return BluetoothRemoteDeviceInfo(peer: identity, name: known?.name, alias: await store.alias(for: identity),
                                          appearance: known?.appearance, identifier: known?.identifier, rssi: known?.rssi,
                                          services: services, bonded: bond != nil, connected: connected, systemHID: systemHID,
-                                         wakeAllowed: bond?.systemHID == true || services.contains(BluetoothUUID.bit16(0x1812).bit128))
+                                         wakeAllowed: !tabletMode && (bond?.systemHID == true || services.contains(BluetoothUUID.bit16(0x1812).bit128)))
     }
 
     public func remoteDevices() async -> [BluetoothRemoteDeviceInfo] {
@@ -821,6 +842,8 @@ public actor BluetoothHost {
     }
 
     public func publish(owner: UUID, service: GATTServiceDefinition, handler: GATTServerHandler? = nil) async throws -> GATTServiceRegistration {
+        try beginPublication(owner: owner)
+        defer { endPublication(owner: owner) }
         let registration = try await database.register(owner: owner, service: service, handler: handler)
         publishedServices[registration.handle] = owner
         for context in connections.values where !context.link.central { addOwner(owner, to: context.link) }
@@ -828,7 +851,31 @@ public actor BluetoothHost {
         return registration
     }
 
+    private func beginPublication(owner: UUID) throws {
+        guard !clearingServices.contains(owner), !unregisteringOwners.contains(owner) else { throw BluetoothHostError.busy }
+        publicationOperations[owner, default: 0] += 1
+    }
+
+    private func endPublication(owner: UUID) {
+        let count = publicationOperations[owner, default: 0]
+        if count <= 1 {
+            publicationOperations.removeValue(forKey: owner)
+            publicationWaiters.removeValue(forKey: owner)?.resume()
+        } else { publicationOperations[owner] = count - 1 }
+    }
+
+    public func clearServices(owner: UUID) async throws {
+        guard !unregisteringOwners.contains(owner), publicationOperations[owner] == nil, clearingServices.insert(owner).inserted else { throw BluetoothHostError.busy }
+        defer { clearingServices.remove(owner) }
+        guard publishedServices.values.contains(owner) else { return }
+        await database.remove(owner: owner)
+        publishedServices = publishedServices.filter { $0.value != owner }
+        databaseChanged()
+    }
+
     public func unpublish(owner: UUID, handle: UInt16) async throws {
+        try beginPublication(owner: owner)
+        defer { endPublication(owner: owner) }
         try await database.remove(owner: owner, handle: handle)
         publishedServices.removeValue(forKey: handle)
         databaseChanged()
@@ -901,6 +948,20 @@ public actor BluetoothHost {
     }
 
     /// Temporarily stop discovery and advertising while retaining registrations and links.
+    /// Tablet mode disables system HID wake delivery. HID-only links are
+    /// released before suspend; shared application GATT leases are preserved.
+    public func setTabletMode(_ enabled: Bool) async throws {
+        tabletMode = enabled
+        if suspended && enabled { try await disconnectSleepingHID() }
+        for peer in Array(remoteServices.keys) { await notifyDeviceChange(peer) }
+    }
+
+    private func disconnectSleepingHID() async throws {
+        for context in Array(connections.values) where context.hid != nil && context.owners == [systemOwner] {
+            try await detachSystemHID(connection: context.link.identifier)
+        }
+    }
+
     public func suspend() async throws {
         guard info != nil else { throw BluetoothHostError.unavailable }
         guard !suspended else { return }
@@ -911,6 +972,7 @@ public actor BluetoothHost {
             for handle in enabledPeriodicSets { try await adapter.enablePeriodicAdvertising(handle, enabled: false) }
             for handle in enabledAdvertisingSets.keys { try await adapter.enableAdvertisingSet(handle, enabled: false) }
             if legacyAdvertising != nil { try await adapter.stopAdvertising() }
+            if tabletMode { try await disconnectSleepingHID() }
             broadcast(.suspended(true))
         } catch {
             try? await resume()
@@ -1052,7 +1114,9 @@ public actor BluetoothHost {
         let sharedState = ATTClientState()
         let bearer = ATTBearer(peer: link.peer, database: database, bondStore: store, sharedState: sharedState, transmit: { bytes in
             try await adapter.send(link, channel: L2CAPChannel.attribute, payload: bytes)
-        }, terminate: { try? await adapter.disconnect(link) })
+        }, terminate: { try? await adapter.disconnect(link) }, mtuChanged: { [weak self] mtu in
+            await self?.mtuChanged(connection: link.identifier, mtu: mtu)
+        })
         let local = try BluetoothPeer(address: info.address, type: 0)
         let security = SecurityManager(link: link, local: local, store: store, transmit: { bytes in
             try await adapter.send(link, channel: L2CAPChannel.securityManager, payload: bytes)
@@ -1098,6 +1162,13 @@ public actor BluetoothHost {
         guard var context = connections[link.identifier], context.owners.insert(owner).inserted else { return }
         connections[link.identifier] = context
         emit(.connected(link), to: owner)
+        Task { [weak self] in await self?.emitCurrentMTU(owner: owner, connection: link.identifier) }
+    }
+
+    private func emitCurrentMTU(owner: UUID, connection: UUID) async {
+        guard let context = connections[connection], context.owners.contains(owner) else { return }
+        let mtu = await context.bearer.mtu
+        if mtu > 23, connections[connection]?.owners.contains(owner) == true { emit(.mtuChanged(connection, mtu), to: owner) }
     }
 
     /// Read and subscribe to Battery Service instances through the same GATT client.
@@ -1197,7 +1268,7 @@ public actor BluetoothHost {
         if await context.remoteSubscriptions.isServiceChanged(handle: update.handle) {
             await invalidateRemoteDatabase(id, subscriptions: context.remoteSubscriptions)
         }
-        do { try await context.hid?.value(update) }
+        do { try await context.hid?.value(update, forwardInput: !(tabletMode && suspended)) }
         catch {
             if let bond = await store.bond(for: context.link.peer) {
                 let attempt = min((hidRetry[bond.peer]?.attempt ?? -1) + 1, 7)
