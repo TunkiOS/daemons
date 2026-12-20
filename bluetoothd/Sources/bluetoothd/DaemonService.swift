@@ -633,7 +633,8 @@ private actor PeerSession {
         return IPCRemoteDeviceInfo(peer: device.peer.description, name: device.name, alias: device.alias,
                                    appearance: device.appearance, identifier: identifier, rssi: device.rssi,
                                    services: device.services.map(\.rawValue), bonded: device.bonded, connected: device.connected,
-                                   connecting: device.connecting, systemHID: device.systemHID, wakeAllowed: device.wakeAllowed)
+                                   connecting: device.connecting,
+                                   addressType: device.peer.type & 1 == 0 ? "public" : "random", deviceType: "le", systemHID: device.systemHID, wakeAllowed: device.wakeAllowed)
     }
 
     private static func policyEffect(_ effect: BluetoothDevicePolicyEffect) -> IPCDevicePolicyEffect {
