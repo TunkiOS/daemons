@@ -1,0 +1,4 @@
+module CDarwinHCI {
+    header "CDarwinHCI.h"
+    export *
+}
