@@ -59,3 +59,15 @@ import Socket
     await peer.close()
     await listener.close()
 }
+
+@Test func remoteDeviceDecodesWithoutConnectingState() throws {
+    let current = IPCRemoteDeviceInfo(peer: "11:22:33:44:55:66", name: nil, alias: nil, appearance: nil, identifier: nil,
+                                      rssi: nil, services: [], bonded: false, connected: false, connecting: true,
+                                      systemHID: false, wakeAllowed: false)
+    let encoded = try JSONEncoder().encode(current)
+    #expect(try JSONDecoder().decode(IPCRemoteDeviceInfo.self, from: encoded) == current)
+    var legacy = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+    legacy.removeValue(forKey: "connecting")
+    let decoded = try JSONDecoder().decode(IPCRemoteDeviceInfo.self, from: JSONSerialization.data(withJSONObject: legacy))
+    #expect(!decoded.connecting)
+}
