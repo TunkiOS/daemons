@@ -54,6 +54,9 @@ public struct RemoteGATTWrite: Sendable {
 public actor HostGATTClient {
     public let bearer: ATTBearer
     private var reliableWriteActive = false
+    private var transactionOwner: UUID?
+    private var transactionBusy = false
+    private var transactionAborted = false
 
     public init(bearer: ATTBearer) { self.bearer = bearer }
 
@@ -204,6 +207,7 @@ public actor HostGATTClient {
         guard !reliableWriteActive else { throw BluetoothHostError.busy }
         guard handle != 0, value.count + Int(offset) <= 512 else { throw BluetoothHostError.invalidParameter }
         let mtu = Int(await bearer.mtu)
+        guard !reliableWriteActive else { throw BluetoothHostError.busy }
         if !withResponse {
             guard offset == 0, value.count <= mtu - 3 else { throw BluetoothHostError.invalidParameter }
             try await bearer.writeCommand(handle: handle, value: value)
@@ -220,24 +224,87 @@ public actor HostGATTClient {
     /// Execute a set of reliable writes as a single ATT transaction.
     public func reliableWrite(_ writes: [RemoteGATTWrite]) async throws {
         guard !reliableWriteActive, !writes.isEmpty else { throw BluetoothHostError.busy }
-        guard writes.allSatisfy({ $0.handle != 0 && Int($0.offset) + $0.value.count <= 512 }) else { throw BluetoothHostError.invalidParameter }
+        guard writes.allSatisfy(Self.validWrite) else { throw BluetoothHostError.invalidParameter }
         reliableWriteActive = true
         defer { reliableWriteActive = false }
-        let chunkSize = Int(await bearer.mtu) - 5
         do {
-            for write in writes {
-                for index in stride(from: 0, to: max(1, write.value.count), by: chunkSize) {
-                    let chunk = Data(write.value[index..<min(index + chunkSize, write.value.count)])
-                    let offset = write.offset + UInt16(index)
-                    let response = try await bearer.request(ATTPrepareWriteRequest(handle: write.handle, offset: offset, partValue: chunk), expecting: ATTPrepareWriteResponse<Data>.self)
-                    guard response.handle == write.handle, response.offset == offset, response.partValue == chunk else { throw BluetoothHostError.invalidPacket }
-                }
-            }
+            for write in writes { try await prepare(write) }
             _ = try await bearer.requestRaw(Data(ATTExecuteWriteRequest.write))
         } catch {
-            _ = try? await bearer.requestRaw(Data(ATTExecuteWriteRequest.cancel))
+            await cancelPreparedWrites()
             throw error
         }
+    }
+
+    /// Reserve this ATT bearer for one client's multi-request reliable write.
+    public func beginReliableWrite(owner: UUID) throws {
+        guard !reliableWriteActive else { throw BluetoothHostError.busy }
+        reliableWriteActive = true
+        transactionOwner = owner
+    }
+
+    /// Prepare a value remotely and verify every echoed fragment.
+    public func prepareReliableWrite(owner: UUID, write: RemoteGATTWrite) async throws {
+        guard transactionOwner == owner else { throw BluetoothHostError.unauthorized }
+        guard !transactionBusy else { throw BluetoothHostError.busy }
+        guard Self.validWrite(write) else { throw BluetoothHostError.invalidParameter }
+        transactionBusy = true
+        do {
+            try await prepare(write)
+            guard !transactionAborted else { throw CancellationError() }
+            transactionBusy = false
+        } catch {
+            await cancelPreparedWrites()
+            clearTransaction()
+            throw error
+        }
+    }
+
+    /// Commit or discard the fragments prepared by this client.
+    public func endReliableWrite(owner: UUID, execute: Bool) async throws {
+        guard transactionOwner == owner else { throw BluetoothHostError.unauthorized }
+        guard !transactionBusy else { throw BluetoothHostError.busy }
+        transactionBusy = true
+        defer { clearTransaction() }
+        do { _ = try await bearer.requestRaw(Data(execute ? ATTExecuteWriteRequest.write : ATTExecuteWriteRequest.cancel)) }
+        catch { await cancelPreparedWrites(); throw error }
+    }
+
+    /// Cancel a released client's queue, including a prepare currently in flight.
+    public func abandonReliableWrite(owner: UUID) async {
+        guard transactionOwner == owner else { return }
+        transactionAborted = true
+        if transactionBusy { return }
+        transactionBusy = true
+        await cancelPreparedWrites()
+        clearTransaction()
+    }
+
+    private func clearTransaction() {
+        transactionOwner = nil
+        transactionBusy = false
+        transactionAborted = false
+        reliableWriteActive = false
+    }
+
+    private static func validWrite(_ write: RemoteGATTWrite) -> Bool {
+        write.handle != 0 && Int(write.offset) + write.value.count <= 512
+    }
+
+    private func prepare(_ write: RemoteGATTWrite) async throws {
+        let chunkSize = Int(await bearer.mtu) - 5
+        for index in stride(from: 0, to: max(1, write.value.count), by: chunkSize) {
+            let chunk = Data(write.value[index..<min(index + chunkSize, write.value.count)])
+            let offset = write.offset + UInt16(index)
+            let response = try await bearer.request(ATTPrepareWriteRequest(handle: write.handle, offset: offset, partValue: chunk), expecting: ATTPrepareWriteResponse<Data>.self)
+            guard response.handle == write.handle, response.offset == offset, response.partValue == chunk else { throw BluetoothHostError.invalidPacket }
+        }
+    }
+
+    private func cancelPreparedWrites() async {
+        // Cleanup must run even when the application canceled its original request.
+        let bearer = self.bearer
+        await Task { _ = try? await bearer.requestRaw(Data(ATTExecuteWriteRequest.cancel)) }.value
     }
 
     /// Subscribe to notifications or indications by their CCCD handle.
