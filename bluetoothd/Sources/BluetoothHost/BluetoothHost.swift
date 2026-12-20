@@ -38,6 +38,8 @@ public enum BluetoothHostEvent: Sendable {
     case battery(BluetoothBatteryInfo)
     case batteryInfoChanged(BluetoothPeer, [BluetoothBatteryInfo])
     case refreshBatteryInfo
+    case localNameChanged(String)
+    case remoteDeviceChanged(BluetoothRemoteDeviceInfo)
     case allowedServicesChanged([BluetoothUUID])
     case devicePolicyEffectChanged(BluetoothPeer, BluetoothDevicePolicyEffect)
 }
@@ -52,8 +54,37 @@ public struct BluetoothBatteryInfo: Codable, Equatable, Sendable {
     }
 }
 
+/// Device Information Service PnP identifier.
+public struct BluetoothPnPIdentifier: Equatable, Sendable {
+    public let vendorSource: UInt8
+    public let vendor: UInt16
+    public let product: UInt16
+    public let version: UInt16
+}
+
+/// Observed properties of a remote LE device, independent of individual client leases.
+public struct BluetoothRemoteDeviceInfo: Equatable, Sendable {
+    public let peer: BluetoothPeer
+    public let name: String?
+    public let alias: String?
+    public let appearance: UInt16?
+    public let identifier: BluetoothPnPIdentifier?
+    public let rssi: Int8?
+    public let services: [BluetoothUUID]
+    public let bonded: Bool
+    public let connected: Bool
+    public let systemHID: Bool
+    public let wakeAllowed: Bool
+}
+
 /// Owns physical links, client leases, GATT databases and security sessions for an adapter.
 public actor BluetoothHost {
+    private struct DeviceObservation {
+        var name: String?
+        var appearance: UInt16?
+        var identifier: BluetoothPnPIdentifier?
+        var rssi: Int8?
+    }
     private struct Scan {
         let filter: LEScanFilter
         let duplicates: Bool
@@ -120,6 +151,9 @@ public actor BluetoothHost {
     private var adminCallbacks: Set<UUID> = []
     private var remoteServices: [BluetoothPeer: Set<BluetoothUUID>] = [:]
     private var policyEffects: [BluetoothPeer: BluetoothDevicePolicyEffect] = [:]
+    private var observedDevices: [BluetoothPeer: DeviceObservation] = [:]
+    private var deviceCallbacks: Set<UUID> = []
+    private var lastDeviceEvents: [BluetoothPeer: BluetoothRemoteDeviceInfo] = [:]
     private var advertisingOwners: [UInt8: UUID] = [:]
     private var activePairingOwner: UUID?
     private var pairingOptions: PairingOptions?
@@ -155,7 +189,7 @@ public actor BluetoothHost {
     }
 
     private func prepareReceiver() async throws {
-        try await database.installSystemServices(name: ProcessInfo.processInfo.hostName)
+        try await database.installSystemServices(name: store.localName() ?? ProcessInfo.processInfo.hostName)
         receiver?.cancel()
         let stream = await adapter.events()
         receiver = Task { [weak self] in
@@ -204,6 +238,7 @@ public actor BluetoothHost {
         backgroundConnections.removeValue(forKey: owner)
         batteryCallbacks.removeValue(forKey: owner)
         adminCallbacks.remove(owner)
+        deviceCallbacks.remove(owner)
         unregisterBatteryProvider(owner: owner)
         publishedServices = publishedServices.filter { $0.value != owner }
         if advertiseOwner == owner { try? await stopAdvertising(owner: owner) }
@@ -371,6 +406,7 @@ public actor BluetoothHost {
         guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.disconnected }
         let identity = await store.bond(for: context.link.peer)?.peer ?? context.link.peer
         await observeRemoteServices(peer: identity, services: services.map(\.uuid), replace: primary)
+        await notifyDeviceChange(identity)
         if primary, let gatt = services.first(where: { $0.uuid.bit128 == BluetoothUUID.bit16(0x1801).bit128 }) {
             // Some peers require encryption before allowing this CCCD to be written.
             // Discovery remains available, and the next discovery retries observation.
@@ -473,6 +509,7 @@ public actor BluetoothHost {
                 if let bond = await store.bond(for: peer) { hidRetry.removeValue(forKey: bond.peer) }
                 try await refreshHIDScan()
             }
+            await notifyDeviceChange(peer)
             return link
         } catch {
             await context.security.discardDeferredBond()
@@ -488,6 +525,120 @@ public actor BluetoothHost {
     }
 
     public func bondedPeers() async -> [BluetoothPeer] { await store.bonds().map(\.peer) }
+
+    public func localName() async -> String { await store.localName() ?? ProcessInfo.processInfo.hostName }
+
+    public func setLocalName(_ name: String) async throws {
+        try await store.setLocalName(name)
+        try await database.setDeviceName(name)
+        for owner in deviceCallbacks { emit(.localNameChanged(name), to: owner) }
+    }
+
+    public func setDeviceCallback(owner: UUID, enabled: Bool) {
+        if enabled { deviceCallbacks.insert(owner) }
+        else { deviceCallbacks.remove(owner) }
+        if deviceCallbacks.isEmpty { lastDeviceEvents.removeAll() }
+    }
+
+    public func setRemoteAlias(peer: BluetoothPeer, alias: String?) async throws {
+        let identity = await store.bond(for: peer)?.peer ?? peer
+        try await store.setAlias(alias, peer: identity)
+        await notifyDeviceChange(identity)
+    }
+
+    public func remoteDevice(peer: BluetoothPeer) async -> BluetoothRemoteDeviceInfo {
+        let bond = await store.bond(for: peer)
+        let identity = bond?.peer ?? peer
+        var connected = false
+        var systemHID = false
+        for context in Array(connections.values) {
+            let connectedIdentity = await store.bond(for: context.link.peer)?.peer ?? context.link.peer
+            guard connectedIdentity.address == identity.address, connectedIdentity.type & 1 == identity.type & 1 else { continue }
+            connected = true
+            systemHID = systemHID || context.hid != nil
+        }
+        let known = observedDevices[identity]
+        let services = (remoteServices[identity] ?? []).sorted { $0.rawValue < $1.rawValue }
+        return BluetoothRemoteDeviceInfo(peer: identity, name: known?.name, alias: await store.alias(for: identity),
+                                         appearance: known?.appearance, identifier: known?.identifier, rssi: known?.rssi,
+                                         services: services, bonded: bond != nil, connected: connected, systemHID: systemHID,
+                                         wakeAllowed: bond?.systemHID == true || services.contains(BluetoothUUID.bit16(0x1812).bit128))
+    }
+
+    public func remoteDevices() async -> [BluetoothRemoteDeviceInfo] {
+        let bonds = await store.bonds()
+        let aliases = await store.aliasPeers()
+        let peers = Set(observedDevices.keys).union(remoteServices.keys).union(bonds.map(\.peer))
+            .union(aliases).union(connections.values.map { $0.link.peer })
+        var devices: [BluetoothPeer: BluetoothRemoteDeviceInfo] = [:]
+        for peer in peers {
+            let device = await remoteDevice(peer: peer)
+            devices[device.peer] = device
+        }
+        return devices.values.sorted { $0.peer.description < $1.peer.description }
+    }
+
+    private func notifyDeviceChange(_ peer: BluetoothPeer) async {
+        guard !deviceCallbacks.isEmpty else { return }
+        let device = await remoteDevice(peer: peer)
+        guard lastDeviceEvents[device.peer] != device else { return }
+        if lastDeviceEvents.count >= 512, lastDeviceEvents[device.peer] == nil, let oldest = lastDeviceEvents.keys.first {
+            lastDeviceEvents.removeValue(forKey: oldest)
+        }
+        lastDeviceEvents[device.peer] = device
+        for owner in deviceCallbacks { emit(.remoteDeviceChanged(device), to: owner) }
+    }
+
+    public func readRSSI(owner: UUID, connection: UUID) async throws -> Int8? {
+        let link = try link(owner: owner, connection: connection)
+        let value = try await adapter.readRSSI(link)
+        let identity = await store.bond(for: link.peer)?.peer ?? link.peer
+        if let value {
+            if observedDevices[identity] == nil {
+                await observeRemoteServices(peer: identity, services: [])
+            }
+            observedDevices[identity, default: DeviceObservation()].rssi = value
+            await notifyDeviceChange(identity)
+        }
+        return value
+    }
+
+    /// Fetch GAP and Device Information properties using the client's existing GATT lease.
+    public func refreshRemoteDevice(owner: UUID, connection: UUID) async throws -> BluetoothRemoteDeviceInfo {
+        let link = try link(owner: owner, connection: connection)
+        let client = try client(owner: owner, connection: connection)
+        let identity = await store.bond(for: link.peer)?.peer ?? link.peer
+        let discovered = try await services(owner: owner, connection: connection)
+        var observation = observedDevices[identity] ?? DeviceObservation()
+        for service in discovered where [BluetoothUUID.bit16(0x1800).bit128, BluetoothUUID.bit16(0x180a).bit128].contains(service.uuid.bit128) {
+            guard let characteristics = try? await client.characteristics(in: service) else { continue }
+            for characteristic in characteristics {
+                switch characteristic.uuid.bit128 {
+                case BluetoothUUID.bit16(0x2a00).bit128:
+                    if let data = try? await client.read(handle: characteristic.valueHandle),
+                       let name = String(data: data, encoding: .utf8) { observation.name = name }
+                case BluetoothUUID.bit16(0x2a01).bit128:
+                    if let data = try? await client.read(handle: characteristic.valueHandle), data.count == 2 {
+                        observation.appearance = data.uint16(at: 0)
+                    }
+                case BluetoothUUID.bit16(0x2a50).bit128:
+                    if let data = try? await client.read(handle: characteristic.valueHandle), data.count == 7 {
+                        observation.identifier = BluetoothPnPIdentifier(vendorSource: data[0], vendor: data.uint16(at: 1),
+                                                                         product: data.uint16(at: 3), version: data.uint16(at: 5))
+                    }
+                default: break
+                }
+            }
+        }
+        try Task.checkCancellation()
+        guard connections[connection]?.owners.contains(owner) == true else { throw BluetoothHostError.disconnected }
+        observation.rssi = (try? await adapter.readRSSI(link)) ?? observation.rssi
+        try Task.checkCancellation()
+        guard connections[connection]?.owners.contains(owner) == true else { throw BluetoothHostError.disconnected }
+        observedDevices[identity] = observation
+        await notifyDeviceChange(identity)
+        return await remoteDevice(peer: identity)
+    }
 
     /// Human-readable status retained by the administrative command interface.
     public func legacyBondList() async -> [String] {
@@ -521,6 +672,7 @@ public actor BluetoothHost {
             try? await adapter.disconnect(context.link)
         }
         try await refreshHIDScan()
+        await notifyDeviceChange(bond?.peer ?? peer)
     }
 
     public func publish(owner: UUID, service: GATTServiceDefinition, handler: GATTServerHandler? = nil) async throws -> GATTServiceRegistration {
@@ -920,6 +1072,8 @@ public actor BluetoothHost {
         if remoteServices[peer] == nil, remoteServices.count >= 512, let oldest = remoteServices.keys.first {
             remoteServices.removeValue(forKey: oldest)
             policyEffects.removeValue(forKey: oldest)
+            observedDevices.removeValue(forKey: oldest)
+            lastDeviceEvents.removeValue(forKey: oldest)
         }
         let next = Set(services.map(\.bit128))
         if replace { remoteServices[peer] = next }
@@ -946,6 +1100,7 @@ public actor BluetoothHost {
                 connections[id] = context
                 await hid.close()
                 try? await disconnect(owner: systemOwner, connection: id)
+                await notifyDeviceChange(context.link.peer)
             }
         }
         try? await refreshHIDScan()
@@ -996,6 +1151,7 @@ public actor BluetoothHost {
         context.hid = profile
         context.owners.insert(systemOwner)
         connections[id] = context
+        await notifyDeviceChange(context.link.peer)
         let owner = systemOwner
         Task { [weak self] in _ = try? await self?.monitorBattery(owner: owner, connection: id) }
     }
@@ -1009,6 +1165,14 @@ public actor BluetoothHost {
             let bond = await store.bond(for: advertisement.peer)
             let identity = bond?.peer ?? advertisement.peer
             await observeRemoteServices(peer: identity, services: advertisement.serviceUUIDs)
+            var observation = observedDevices[identity] ?? DeviceObservation()
+            if let name = advertisement.localName { observation.name = name }
+            if let appearance = try? AdvertisementElement.decode(advertisement.data).first(where: { $0.type == 0x19 && $0.value.count == 2 }) {
+                observation.appearance = appearance.value.uint16(at: 0)
+            }
+            if let rssi = advertisement.rssi { observation.rssi = rssi }
+            observedDevices[identity] = observation
+            await notifyDeviceChange(identity)
             let key = AdvertisementCache.Key(advertisement)
             if !suspended {
                 for id in Array(monitors.keys) {
@@ -1053,6 +1217,7 @@ public actor BluetoothHost {
                 }
                 if let owner = advertisingConnectionOwners.removeValue(forKey: link.handle) { addOwner(owner, to: link) }
             }
+            await notifyDeviceChange(link.peer)
         case .linkUpdated(let link, let update):
             if var context = connections[link.identifier] {
                 context.link = link
@@ -1074,6 +1239,7 @@ public actor BluetoothHost {
                 channels = channels.filter { $0.value.connection != link.identifier }
                 await context.hid?.close()
                 for owner in context.owners { emit(.disconnected(link.identifier, reason), to: owner) }
+                await notifyDeviceChange(link.peer)
             }
         case .l2cap(let packet):
             guard let id = handles[packet.handle], let context = connections[id] else { return }
