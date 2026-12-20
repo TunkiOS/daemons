@@ -44,13 +44,14 @@ private actor ControllerBonds {
         let directory = URL(fileURLWithPath: "/var/db/bluetooth", isDirectory: true)
         do {
             let bonds = try ControllerBonds(directory: directory)
-            let registry = try BluetoothAdapterRegistry(settingsURL: directory.appendingPathComponent("controllers.json")) { identifier in
+            let policy = try BluetoothAdminPolicy(path: directory.appendingPathComponent("admin-policy.json"))
+            let registry = try BluetoothAdapterRegistry(settingsURL: directory.appendingPathComponent("controllers.json"), policy: policy) { identifier in
                 let controller = HCIController(transport: USBHCITransport(registryID: identifier))
                 let adapter = LEAdapter(controller: controller)
                 do {
                     let info = try await adapter.open()
                     let store = try await bonds.store(address: info.address.description)
-                    let host = BluetoothHost(adapter: adapter, store: store) { definition, output in
+                    let host = BluetoothHost(adapter: adapter, store: store, policy: policy) { definition, output in
                         try DarwinHIDDevice(definition: definition, output: output)
                     }
                     try await host.adoptOpenedController()
