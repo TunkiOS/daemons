@@ -110,10 +110,21 @@ public struct LEControllerInfo: Sendable, Equatable {
     public let address: BluetoothAddress
     public let hciVersion: UInt8
     public let features: UInt64
+    public let supportedStates: UInt64?
     public let aclLength: Int
     public let aclCount: Int
     public let advertisingSets: UInt8
     public let maximumAdvertisingDataLength: UInt16
+
+    /// Roles requiring the concurrent LE controller states exposed by Floss.
+    public var supportedRoles: [String]? {
+        guard let states = supportedStates else { return nil }
+        var roles: [String] = []
+        if states & (1 << 35) != 0 { roles.append("central") }
+        if states & (1 << 38) != 0 { roles.append("peripheral") }
+        if states & (1 << 28) != 0 { roles.append("centralPeripheral") }
+        return roles
+    }
 
     public var extendedAdvertising: Bool { features & (1 << 12) != 0 }
     public var periodicAdvertising: Bool { features & (1 << 13) != 0 }
@@ -248,6 +259,11 @@ public actor LEAdapter {
             guard version.count == 8, let address = BluetoothAddress(data: addressBytes)?.littleEndian,
                   featuresBytes.count == 8 else { throw BluetoothHostError.invalidPacket }
             let features = UInt64(featuresBytes.uint32(at: 0)) | (UInt64(featuresBytes.uint32(at: 4)) << 32)
+            let states = try? await controller.command(opcode: 0x201c)
+            let supportedStates = states.flatMap { bytes -> UInt64? in
+                guard bytes.count == 8 else { return nil }
+                return UInt64(bytes.uint32(at: 0)) | (UInt64(bytes.uint32(at: 4)) << 32)
+            }
             let leBuffer = try await controller.command(opcode: 0x2002)
             guard leBuffer.count == 3 else { throw BluetoothHostError.invalidPacket }
             var length = Int(leBuffer.uint16(at: 0))
@@ -277,7 +293,7 @@ public actor LEAdapter {
                 setCount = sets[0]
                 advertisingLength = maxData.uint16(at: 0)
             }
-            let value = LEControllerInfo(transport: transport, address: address, hciVersion: version[0], features: features, aclLength: length, aclCount: count, advertisingSets: setCount, maximumAdvertisingDataLength: advertisingLength)
+            let value = LEControllerInfo(transport: transport, address: address, hciVersion: version[0], features: features, supportedStates: supportedStates, aclLength: length, aclCount: count, advertisingSets: setCount, maximumAdvertisingDataLength: advertisingLength)
             info = value
             emit(.ready(value))
             return value
