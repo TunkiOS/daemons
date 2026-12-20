@@ -36,4 +36,4 @@ jobs:
           cmake --install build --prefix "$RUNNER_TEMP/bluetooth-root"
           test -x "$RUNNER_TEMP/bluetooth-root/usr/sbin/bluetoothd"
           test -x "$RUNNER_TEMP/bluetooth-root/usr/bin/btutil"
-          plutil -lint "$RUNNER_TEMP/bluetooth-root/System/Library/LaunchDaemons/org.puredarwin.bluetoothd.plist"
+          plutil -lint "$RUNNER_TEMP/bluetooth-root/System/Library/LaunchDaemons/org.pureswift.bluetoothd.plist"
