@@ -268,7 +268,7 @@
         {"method": "OnReadRemoteRssi", "phase": 1, "status": "present", "native": "readRSSI response"},
         {"method": "OnConfigureMtu", "phase": 1, "status": "present", "native": "exchangeMTU response"},
         {"method": "OnConnectionUpdated", "phase": 1, "status": "partial", "native": "updateConnection response; unsolicited update not exposed"},
-        {"method": "OnServiceChanged", "phase": 1, "status": "partial", "native": "value indication and instance invalidation; explicit typed daemon invalidation absent"}
+        {"method": "OnServiceChanged", "phase": 1, "status": "present", "native": "automatic Service Changed observation and databaseChanged event"}
       ],
       "host_test_examples": [
         "gattDiscoveryAndConcurrentRoles"
@@ -355,7 +355,7 @@
         {"method": "UnregisterClient", "phase": 1, "status": "partial", "native": "XPC connection cleanup"},
         {"method": "ClientConnect", "phase": 1, "status": "present", "native": "connect, startBackgroundConnection"},
         {"method": "ClientDisconnect", "phase": 1, "status": "present", "native": "disconnect"},
-        {"method": "RefreshDevice", "phase": 1, "status": "partial", "native": "rediscovery; no explicit cache refresh API"},
+        {"method": "RefreshDevice", "phase": 1, "status": "present", "native": "refreshDevice, databaseChanged event"},
         {"method": "DiscoverServices", "phase": 1, "status": "present", "native": "discoverServices, discoverIncludedServices, discoverCharacteristics, discoverDescriptors"},
         {"method": "DiscoverServiceByUuid", "phase": 1, "status": "present", "native": "discoverServices"},
         {"method": "BtifGattcDiscoverServiceByUuid", "phase": 1, "status": "present", "native": "discoverServices"},
