@@ -393,6 +393,7 @@ private actor PeerSession {
             adminCallbackEnabled = enabled
             await host.setAdminCallback(owner: owner, enabled: enabled)
         case .getLocalName: return .localName(await host.localName())
+        case .localServiceUUIDs: return .localServiceUUIDs(await host.database.serviceUUIDs().map(\.rawValue))
         case .setLocalName(let name): try requirePrivilege(); try await host.setLocalName(name)
         case .getRemoteDevice(let device):
             try requirePrivilege()
@@ -635,7 +636,9 @@ private actor PeerSession {
         return value
     }
     private static func adapter(_ value: LEControllerInfo) -> IPCAdapter {
-        IPCAdapter(identifier: value.transport.identifier, address: value.address.description, vendor: value.transport.vendor, product: value.transport.product, features: value.features)
+        IPCAdapter(identifier: value.transport.identifier, address: value.address.description, vendor: value.transport.vendor, product: value.transport.product, features: value.features,
+                   supportedStates: value.supportedStates, supportedRoles: value.supportedRoles, advertisingSets: value.advertisingSets,
+                   maximumAdvertisingDataLength: value.maximumAdvertisingDataLength)
     }
     private static func battery(_ value: BluetoothBatteryInfo) -> IPCBatteryInfo {
         IPCBatteryInfo(peer: value.peer.description, source: value.source, percentage: value.percentage)
