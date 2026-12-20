@@ -26,6 +26,7 @@ public enum BluetoothHostEvent: Sendable {
     case advertisement(Advertisement)
     case connected(LELink)
     case disconnected(UUID, UInt8)
+    case linkUpdated(UUID, LELinkUpdate)
     case security(UUID, LinkSecurity)
     case value(UUID, GATTValueUpdate)
     case databaseChanged(UUID)
@@ -61,7 +62,7 @@ public actor BluetoothHost {
         let updates: Task<Void, Never>
     }
     private struct LinkContext {
-        let link: LELink
+        var link: LELink
         let bearer: ATTBearer
         let client: HostGATTClient
         let security: SecurityManager
@@ -871,6 +872,12 @@ public actor BluetoothHost {
                     addOwner(owner, to: link)
                 }
                 if let owner = advertisingConnectionOwners.removeValue(forKey: link.handle) { addOwner(owner, to: link) }
+            }
+        case .linkUpdated(let link, let update):
+            if var context = connections[link.identifier] {
+                context.link = link
+                connections[link.identifier] = context
+                for owner in context.owners { emit(.linkUpdated(link.identifier, update), to: owner) }
             }
         case .disconnected(let link, let reason):
             if let context = connections.removeValue(forKey: link.identifier) {
