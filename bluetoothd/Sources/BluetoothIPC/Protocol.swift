@@ -219,6 +219,8 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case listenLEChannel(psm: UInt16, secure: Bool)
     case publishLEChannel(secure: Bool)
     case unlistenLEChannel(psm: UInt16)
+    case setLEChannelAcceptance(psm: UInt16, manual: Bool)
+    case answerLEChannel(channel: UUID, accepted: Bool)
     case openLEChannel(connection: UUID, psm: UInt16, secure: Bool)
     case leChannelInfo(channel: UUID)
     case sendLEChannel(channel: UUID, data: Data)
@@ -406,11 +408,13 @@ public struct IPCRemoteDeviceInfo: Codable, Sendable, Equatable {
     public let services: [String]
     public let bonded: Bool
     public let connected: Bool
+    /// A connection procedure is pending and no link exists yet.
+    public let connecting: Bool
     public let systemHID: Bool
     public let wakeAllowed: Bool
 
     public init(peer: String, name: String?, alias: String?, appearance: UInt16?, identifier: IPCPnPIdentifier?,
-                rssi: Int8?, services: [String], bonded: Bool, connected: Bool, systemHID: Bool, wakeAllowed: Bool) {
+                rssi: Int8?, services: [String], bonded: Bool, connected: Bool, connecting: Bool = false, systemHID: Bool, wakeAllowed: Bool) {
         self.peer = peer
         self.name = name
         self.alias = alias
@@ -420,8 +424,26 @@ public struct IPCRemoteDeviceInfo: Codable, Sendable, Equatable {
         self.services = services
         self.bonded = bonded
         self.connected = connected
+        self.connecting = connecting
         self.systemHID = systemHID
         self.wakeAllowed = wakeAllowed
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        peer = try values.decode(String.self, forKey: .peer)
+        name = try values.decodeIfPresent(String.self, forKey: .name)
+        alias = try values.decodeIfPresent(String.self, forKey: .alias)
+        appearance = try values.decodeIfPresent(UInt16.self, forKey: .appearance)
+        identifier = try values.decodeIfPresent(IPCPnPIdentifier.self, forKey: .identifier)
+        rssi = try values.decodeIfPresent(Int8.self, forKey: .rssi)
+        services = try values.decode([String].self, forKey: .services)
+        bonded = try values.decode(Bool.self, forKey: .bonded)
+        connected = try values.decode(Bool.self, forKey: .connected)
+        // Clients built before the connecting state existed omit this key.
+        connecting = try values.decodeIfPresent(Bool.self, forKey: .connecting) ?? false
+        systemHID = try values.decode(Bool.self, forKey: .systemHID)
+        wakeAllowed = try values.decode(Bool.self, forKey: .wakeAllowed)
     }
 }
 
