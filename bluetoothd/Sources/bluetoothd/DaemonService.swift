@@ -356,8 +356,12 @@ private actor PeerSession {
             if status == 0 { continuation.resume(returning: value) }
             else { continuation.resume(throwing: ATTError(rawValue: status)) }
         case .listenLEChannel(let psm, let secure): try await host.listenChannel(owner: owner, psm: psm, secure: secure)
+        case .publishLEChannel(let secure): return .psm(try await host.publishChannel(owner: owner, secure: secure))
         case .unlistenLEChannel(let psm): try await host.unlistenChannel(owner: owner, psm: psm)
         case .openLEChannel(let connection, let psm, let secure): return .channel(try await host.openChannel(owner: owner, connection: connection, psm: psm, secure: secure))
+        case .leChannelInfo(let channel):
+            let info = try await host.channelInfo(owner: owner, identifier: channel)
+            return .leChannelInfo(psm: info.psm, localMTU: info.localMTU, remoteMTU: info.remoteMTU)
         case .sendLEChannel(let channel, let data): try await host.sendChannel(owner: owner, identifier: channel, data: data)
         case .receiveLEChannel(let channel): return .data(try await host.receiveChannel(owner: owner, identifier: channel))
         case .closeLEChannel(let channel): try await host.closeChannel(owner: owner, identifier: channel)
