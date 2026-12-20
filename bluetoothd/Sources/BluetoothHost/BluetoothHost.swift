@@ -87,6 +87,8 @@ public struct BluetoothRemoteDeviceInfo: Equatable, Sendable {
     public let services: [BluetoothUUID]
     public let bonded: Bool
     public let connected: Bool
+    /// A connection procedure to this peer is pending and no link exists yet.
+    public let connecting: Bool
     public let systemHID: Bool
     public let wakeAllowed: Bool
 }
@@ -186,6 +188,9 @@ public actor BluetoothHost {
     private var activePairingOwner: UUID?
     private var pairingOptions: PairingOptions?
     private var channelListeners: [UInt16: (owner: UUID, secure: Bool)] = [:]
+    /// Listener PSMs whose owners accept or reject each incoming channel explicitly.
+    private var manualChannelPSMs: Set<UInt16> = []
+    private var pendingChannelDecisions: [UUID: (owner: UUID, continuation: CheckedContinuation<Bool, Never>)] = [:]
     private var channels: [UUID: (owner: UUID, connection: UUID, channel: LECreditChannel)] = [:]
 
     public init(adapter: LEAdapter, store: BondStore, policy: BluetoothAdminPolicy = BluetoothAdminPolicy(), hidFactory: HIDDeviceFactory? = nil) {
@@ -293,7 +298,9 @@ public actor BluetoothHost {
         for handle in advertisingOwners.keys.filter({ advertisingOwners[$0] == owner }) { try? await removeAdvertisingSet(owner: owner, handle: handle) }
         await database.remove(owner: owner)
         databaseChanged()
+        for (id, decision) in pendingChannelDecisions where decision.owner == owner { resolveChannelDecision(id, accepted: false) }
         channelListeners = channelListeners.filter { $0.value.owner != owner }
+        manualChannelPSMs = manualChannelPSMs.filter { channelListeners[$0] != nil }
         for id in channels.keys.filter({ channels[$0]?.owner == owner }) { try? await closeChannel(owner: owner, identifier: id) }
         for id in Array(connections.keys) where connections[id]?.owners.contains(owner) == true {
             try? await disconnect(owner: owner, connection: id)
@@ -781,11 +788,16 @@ public actor BluetoothHost {
             connected = true
             systemHID = systemHID || context.hid != nil
         }
+        var connecting = false
+        if !connected, let pending = await adapter.connectingPeer() {
+            let pendingIdentity = await store.bond(for: pending)?.peer ?? pending
+            connecting = pendingIdentity.address == identity.address && pendingIdentity.type & 1 == identity.type & 1
+        }
         let known = observedDevices[identity]
         let services = (remoteServices[identity] ?? []).sorted { $0.rawValue < $1.rawValue }
         return BluetoothRemoteDeviceInfo(peer: identity, name: known?.name, alias: await store.alias(for: identity),
                                          appearance: known?.appearance, identifier: known?.identifier, rssi: known?.rssi,
-                                         services: services, bonded: bond != nil, connected: connected, systemHID: systemHID,
+                                         services: services, bonded: bond != nil, connected: connected, connecting: connecting, systemHID: systemHID,
                                          wakeAllowed: !tabletMode && (bond?.systemHID == true || services.contains(BluetoothUUID.bit16(0x1812).bit128)))
     }
 
@@ -1086,6 +1098,34 @@ public actor BluetoothHost {
     public func unlistenChannel(owner: UUID, psm: UInt16) throws {
         guard channelListeners[psm]?.owner == owner else { throw BluetoothHostError.unauthorized }
         channelListeners.removeValue(forKey: psm)
+        manualChannelPSMs.remove(psm)
+    }
+
+    /// Choose whether incoming channels on a listened PSM wait for `answerChannel`.
+    public func setChannelAcceptance(owner: UUID, psm: UInt16, manual: Bool) throws {
+        guard channelListeners[psm]?.owner == owner else { throw BluetoothHostError.unauthorized }
+        if manual { manualChannelPSMs.insert(psm) } else { manualChannelPSMs.remove(psm) }
+    }
+
+    /// Accept or reject an incoming channel announced to a manual-acceptance listener.
+    public func answerChannel(owner: UUID, channel: UUID, accepted: Bool) throws {
+        guard pendingChannelDecisions[channel]?.owner == owner else { throw BluetoothHostError.unauthorized }
+        resolveChannelDecision(channel, accepted: accepted)
+    }
+
+    private func resolveChannelDecision(_ id: UUID, accepted: Bool) {
+        pendingChannelDecisions.removeValue(forKey: id)?.continuation.resume(returning: accepted)
+    }
+
+    /// Wait for the listener's decision; an unanswered request is rejected before the peer's signalling timeout.
+    private func awaitChannelDecision(_ id: UUID, owner: UUID) async -> Bool {
+        await withCheckedContinuation { continuation in
+            pendingChannelDecisions[id] = (owner, continuation)
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                await self?.resolveChannelDecision(id, accepted: false)
+            }
+        }
     }
 
     private func acceptChannel(connection: UUID, channel: LECreditChannel) async -> Bool {
@@ -1099,6 +1139,12 @@ public actor BluetoothHost {
         channels[channel.identifier] = (listener.owner, connection, channel)
         addOwner(listener.owner, to: current.link)
         emit(.incomingChannel(connection, channel.identifier, channel.psm), to: listener.owner)
+        if manualChannelPSMs.contains(channel.psm) {
+            guard await awaitChannelDecision(channel.identifier, owner: listener.owner) else {
+                channels.removeValue(forKey: channel.identifier)
+                return false
+            }
+        }
         return true
     }
 
