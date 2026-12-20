@@ -7,12 +7,14 @@ let dependencies: [Package.Dependency]
 if let vendor = Context.environment["BLUETOOTHD_VENDOR_PATH"] {
     dependencies = [
         .package(path: vendor + "/Bluetooth", traits: ["DisableCoreBluetoothInterop"]),
-        .package(path: vendor + "/swift-crypto")
+        .package(path: vendor + "/swift-crypto"),
+        .package(path: vendor + "/swift-system")
     ]
 } else {
     dependencies = [
         .package(url: "https://github.com/PureSwift/Bluetooth.git", exact: "8.2.2", traits: ["DisableCoreBluetoothInterop"]),
-        .package(url: "https://github.com/apple/swift-crypto.git", exact: "3.12.5")
+        .package(url: "https://github.com/apple/swift-crypto.git", exact: "3.12.5"),
+        .package(url: "https://github.com/apple/swift-system.git", exact: "1.8.1")
     ]
 }
 
@@ -35,7 +37,7 @@ let package = Package(
             .product(name: "_CryptoExtras", package: "swift-crypto")
         ]),
         .target(name: "CDarwinHCI", linkerSettings: [.linkedFramework("IOKit")]),
-        .target(name: "BluetoothTransportDarwin", dependencies: ["BluetoothHost", "CDarwinHCI"], linkerSettings: [
+        .target(name: "BluetoothTransportDarwin", dependencies: ["BluetoothHost", "CDarwinHCI", .product(name: "SystemPackage", package: "swift-system")], linkerSettings: [
             .linkedFramework("IOKit"), .linkedFramework("CoreFoundation")
         ]),
         .target(name: "BluetoothIPC"),
@@ -45,6 +47,6 @@ let package = Package(
         .executableTarget(name: "btutil", dependencies: ["BluetoothIPC"]),
         .testTarget(name: "BluetoothHostTests", dependencies: ["BluetoothHost"]),
         .testTarget(name: "BluetoothIPCTests", dependencies: ["BluetoothIPC"]),
-        .testTarget(name: "BluetoothTransportTests", dependencies: ["BluetoothTransportDarwin"])
+        .testTarget(name: "BluetoothTransportTests", dependencies: ["BluetoothTransportDarwin", .product(name: "SystemPackage", package: "swift-system")])
     ]
 )
