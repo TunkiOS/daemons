@@ -159,6 +159,8 @@ private actor RecordingHIDDevice: HIDDevice {
     #expect(await recorder.definition?.reportMap == map)
     try await profile.value(.init(handle: registration.characteristics[1], value: Data([0x12]), indication: false))
     #expect(await recorder.reports == [Data([1, 0x12])])
+    try await profile.value(.init(handle: registration.characteristics[1], value: Data([0x13]), indication: false), forwardInput: false)
+    #expect(await recorder.reports == [Data([1, 0x12])])
     #expect(try await profile.readReport(service: 0, type: 2, id: 2) == Data([2]))
     try await profile.writeReport(service: 0, type: 2, id: 2, value: Data([7, 8]))
     #expect(try await profile.readReport(service: 0, type: 2, id: 2) == Data([7, 8]))
@@ -169,4 +171,27 @@ private actor RecordingHIDDevice: HIDDevice {
     #expect(await recorder.closed)
     await a.close()
     await b.close()
+}
+
+@Test func fixedATTMTUChangesReachBothPeers() async throws {
+    let peer = try BluetoothPeer("01:02:03:04:05:06")
+    let loopback = ATTLoopback()
+    let (clientUpdates, clientContinuation) = AsyncStream<UInt16>.makeStream()
+    let (serverUpdates, serverContinuation) = AsyncStream<UInt16>.makeStream()
+    let a = ATTBearer(peer: peer, database: LocalGATTDatabase(), preferredMTU: 200,
+                      transmit: { await loopback.toServer($0) }, terminate: {},
+                      mtuChanged: { clientContinuation.yield($0) })
+    let b = ATTBearer(peer: peer, database: LocalGATTDatabase(), preferredMTU: 100,
+                      transmit: { await loopback.toClient($0) }, terminate: {},
+                      mtuChanged: { serverContinuation.yield($0) })
+    await loopback.install(client: a, server: b)
+    #expect(try await a.exchangeMTU() == 100)
+    var clientEvents = clientUpdates.makeAsyncIterator(), serverEvents = serverUpdates.makeAsyncIterator()
+    #expect(await clientEvents.next() == 100)
+    #expect(await serverEvents.next() == 100)
+    #expect(await b.mtu == 100)
+    await a.close()
+    await b.close()
+    clientContinuation.finish()
+    serverContinuation.finish()
 }
