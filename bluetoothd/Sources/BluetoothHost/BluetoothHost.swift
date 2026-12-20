@@ -28,6 +28,7 @@ public enum BluetoothHostEvent: Sendable {
     case disconnected(UUID, UInt8)
     case security(UUID, LinkSecurity)
     case value(UUID, GATTValueUpdate)
+    case databaseChanged(UUID)
     case incomingChannel(UUID, UUID, UInt16)
     case advertisingStopped(handle: UInt8, status: UInt8, completedEvents: UInt8)
     case suspended(Bool)
@@ -101,6 +102,7 @@ public actor BluetoothHost {
     private var advertisingConnectionOwners: [UInt16: UUID] = [:]
     private var publishedServices: [UInt16: UUID] = [:]
     private var batteries: [BluetoothPeer: [String: BluetoothBatteryInfo]] = [:]
+    private let serviceChangedOwner = UUID()
     private var batteryHandles: [UUID: [UInt16: String]] = [:]
     private var batteryProviders: [UUID: [BluetoothBatteryInfo]] = [:]
     private var advertisingOwners: [UInt8: UUID] = [:]
@@ -292,6 +294,34 @@ public actor BluetoothHost {
         connections[connection] = context
         if context.owners.isEmpty, context.link.central { try await adapter.disconnect(context.link) }
         else { await context.remoteSubscriptions.unsubscribe(owner: owner) }
+    }
+
+    /// Discover services and automatically observe database changes where the peer offers that service.
+    public func services(owner: UUID, connection: UUID, primary: Bool = true, uuid: BluetoothUUID? = nil) async throws -> [RemoteGATTService] {
+        let client = try client(owner: owner, connection: connection)
+        let services = try await client.services(primary: primary)
+        guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.disconnected }
+        if primary, let gatt = services.first(where: { $0.uuid.bit128 == BluetoothUUID.bit16(0x1801).bit128 }) {
+            // Some peers require encryption before allowing this CCCD to be written.
+            // Discovery remains available, and the next discovery retries observation.
+            try? await context.remoteSubscriptions.observeServiceChanged(owner: serviceChangedOwner, service: gatt, client: client)
+        }
+        try Task.checkCancellation()
+        guard connections[connection]?.owners.contains(owner) == true else { throw BluetoothHostError.disconnected }
+        return uuid.map { uuid in services.filter { $0.uuid.bit128 == uuid.bit128 } } ?? services
+    }
+
+    /// Forget cached remote attribute identities and require clients to rediscover the peer database.
+    public func refreshDevice(owner: UUID, connection: UUID) async throws {
+        guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.unauthorized }
+        await invalidateRemoteDatabase(connection, subscriptions: context.remoteSubscriptions)
+    }
+
+    private func invalidateRemoteDatabase(_ connection: UUID, subscriptions: RemoteSubscriptions) async {
+        batteryHandles.removeValue(forKey: connection)
+        await subscriptions.invalidate()
+        guard let context = connections[connection] else { return }
+        for owner in context.owners { emit(.databaseChanged(connection), to: owner) }
     }
 
     /// Discover descriptors and remember their value-handle associations.
@@ -748,8 +778,7 @@ public actor BluetoothHost {
             for owner in context.owners { emit(.battery(reading), to: owner) }
         }
         if await context.remoteSubscriptions.isServiceChanged(handle: update.handle) {
-            batteryHandles.removeValue(forKey: id)
-            await context.remoteSubscriptions.invalidate()
+            await invalidateRemoteDatabase(id, subscriptions: context.remoteSubscriptions)
         }
         do { try await context.hid?.value(update) }
         catch {
