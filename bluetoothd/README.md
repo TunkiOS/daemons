@@ -14,7 +14,7 @@ cmake --build build
 cmake --install build --prefix /path/to/image-root
 ```
 
-CMake supports `BLUETOOTHD_SWIFT_TARGET`, `BLUETOOTHD_SWIFT_SDK`, `BLUETOOTHD_SDK_PATH`, `BLUETOOTHD_TOOLCHAIN`, `BLUETOOTHD_SWIFT_FLAGS` and `BLUETOOTHD_SWIFT_SCRATCH` for an explicit target toolchain. The staged executables are `/usr/sbin/bluetoothd` and `/usr/bin/btutil`. Set `BLUETOOTHD_PURE_DARWIN=ON` to also stage the launchd configuration. Sign the daemon with `Resources/bluetoothd.entitlements` when preparing the system image.
+CMake supports `BLUETOOTHD_SWIFT_TARGET`, `BLUETOOTHD_SWIFT_SDK`, `BLUETOOTHD_SDK_PATH`, `BLUETOOTHD_TOOLCHAIN`, `BLUETOOTHD_SWIFT_FLAGS` and `BLUETOOTHD_SWIFT_SCRATCH` for an explicit target toolchain. The staged executables are `/usr/sbin/bluetoothd` and `/usr/bin/btutil`. Set `BLUETOOTHD_PURE_DARWIN=ON` to also stage the launchd configuration. Sign the daemon with `Resources/bluetoothd.entitlements` when preparing the system image. An offline image build may set `BLUETOOTHD_VENDOR_PATH` to a directory containing the exact source revisions in `Package.resolved` (`Bluetooth`, `swift-crypto` and their transitive dependencies). If host build plugins are disabled for cross compilation, generate the assigned-number definitions with the pinned package's host generator before compiling the target.
 
 ## LE host interfaces
 
