@@ -48,6 +48,7 @@ if(BLUETOOTHD_SYSTEM_LIBRARY_ROOTS)
     endforeach()
 else()
     include(cmake/Dependencies.cmake)
+    include(cmake/PureDarwinSDK.cmake)
     set(BLUETOOTH_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated-bluetooth" CACHE PATH "Host-generated Bluetooth definitions")
     if(NOT EXISTS "${BLUETOOTH_GENERATED_DIR}/CompanyIdentifiers.swift")
         execute_process(COMMAND "${CMAKE_COMMAND}"
@@ -73,28 +74,15 @@ else()
     target_link_libraries(BluetoothHCI PUBLIC BluetoothGAP)
 
     add_subdirectory("${system_source}" "${CMAKE_BINARY_DIR}/deps/swift-system" EXCLUDE_FROM_ALL)
-    # Swift System is written for the Swift 5 language mode, and its CMake file
-    # selects Swift 6. PureDarwin's SDK exposes C globals such as mach_task_self_
-    # that Swift 6 rejects.
-    set_target_properties(SystemPackage PROPERTIES Swift_LANGUAGE_VERSION 5)
     add_library(SwiftSystem::SystemPackage ALIAS SystemPackage)
-    # PureDarwin's Darwin module has one submodule per header and no Darwin.Mach,
-    # while the umbrella module exports the same Mach declarations.
-    set(mach_port_source "${system_source}/Sources/System/MachPort.swift")
-    set(mach_port_patched "${CMAKE_BINARY_DIR}/patched/MachPort.swift")
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${mach_port_source}")
-    file(READ "${mach_port_source}" mach_port_text)
-    string(REPLACE "import Darwin.Mach" "import Darwin" mach_port_text "${mach_port_text}")
-    file(WRITE "${mach_port_patched}" "${mach_port_text}")
-    get_target_property(system_sources SystemPackage SOURCES)
-    list(TRANSFORM system_sources REPLACE "(^|/)MachPort\\.swift$" "${mach_port_patched}")
-    set_property(TARGET SystemPackage PROPERTY SOURCES ${system_sources})
+    bluetoothd_adapt_swift_target(SystemPackage MachPort.swift)
     target_compile_definitions(SystemPackage PRIVATE SYSTEM_PACKAGE)
     set(SOCKET_INSTALL_LIBDIR usr/lib)
     set(SOCKET_INSTALL_SWIFTMODULEDIR usr/lib/swift)
     set(SOCKET_INSTALL_CMODULEDIR usr/include)
     add_subdirectory("${socket_source}/Sources" "${CMAKE_BINARY_DIR}/deps/socket" EXCLUDE_FROM_ALL)
     target_include_directories(Socket PUBLIC "${socket_source}/Sources/CSocket/include")
+    bluetoothd_adapt_swift_target(Socket MachMessagePort.swift)
 
     # Use the pinned ASN.1 tree for SwiftCrypto's CMake FetchContent declaration.
     FetchContent_Declare(ASN1 SOURCE_DIR "${asn1_source}" EXCLUDE_FROM_ALL)
