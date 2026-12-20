@@ -150,7 +150,7 @@
         {"method": "GetRemoteAddressType", "phase": 1, "status": "partial", "native": "peer address includes type"},
         {"method": "GetRemoteRSSI", "phase": 1, "status": "present", "native": "getRemoteDevice.rssi and connected readRSSI"},
         {"method": "GetConnectedDevices", "phase": 1, "status": "present", "native": "listRemoteDevices filtered by connected"},
-        {"method": "GetConnectionState", "phase": 1, "status": "partial", "native": "getRemoteDevice.connected and link events; no connecting state snapshot"},
+        {"method": "GetConnectionState", "phase": 1, "status": "present", "native": "getRemoteDevice reports connected and connecting state, and link events"},
         {"method": "GetProfileConnectionState", "phase": 1, "status": "partial", "native": "getRemoteDevice.systemHID; Classic profiles in Phase 2"},
         {"method": "GetRemoteUuids", "phase": 1, "status": "present", "native": "getRemoteDevice.services"},
         {"method": "FetchRemoteUuids", "phase": 1, "status": "present", "native": "refreshRemoteDevice; service discovery"},
@@ -205,7 +205,7 @@
         {"method": "CreateL2capLeChannel", "phase": 1, "status": "present", "native": "openLEChannel secure=true"},
         {"method": "CreateInsecureRfcommSocketToServiceRecord", "phase": 2, "status": "deferred"},
         {"method": "CreateRfcommSocketToServiceRecord", "phase": 2, "status": "deferred"},
-        {"method": "Accept", "phase": 1, "status": "partial", "native": "incomingChannel auto-accepted by listener; separate accept/reject absent"},
+        {"method": "Accept", "phase": 1, "status": "present", "native": "incomingChannel with setLEChannelAcceptance and answerLEChannel for explicit accept or reject; unanswered requests are rejected after 8 seconds"},
         {"method": "Close", "phase": 1, "status": "present", "native": "closeLEChannel, unlistenLEChannel"}
       ],
       "host_test_examples": [
