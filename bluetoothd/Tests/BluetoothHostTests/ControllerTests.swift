@@ -127,3 +127,29 @@ private actor FakeController: HCITransport {
     #expect(await registry.host(for: second.identifier) != nil)
     await registry.close()
 }
+
+@Test func suspendRetainsScanAdvertisingAndBatteryProviderLeases() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fake = FakeController()
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: fake)),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    _ = try await host.open()
+    let owner = UUID()
+    try await host.startScan(owner: owner)
+    try await host.advertise(owner: owner, data: Data([2, 1, 6]))
+    try await host.suspend()
+    try await host.resume()
+    let commands = await fake.packets.compactMap { packet -> Data? in
+        if case .command(let bytes) = packet { return bytes }
+        return nil
+    }
+    #expect(commands.filter { $0.uint16(at: 0) == 0x200c }.map { $0[3] } == [1,0,1])
+    #expect(commands.filter { $0.uint16(at: 0) == 0x200a }.map { $0[3] } == [1,0,1])
+    let peer = try BluetoothPeer("10:20:30:40:50:60")
+    try await host.reportBattery(owner: owner, peer: peer, source: "provider", percentage: 59)
+    #expect(await host.batteryInfo(peer: peer).first?.percentage == 59)
+    await host.unregister(owner)
+    #expect(await host.batteryInfo(peer: peer).isEmpty)
+    await host.close()
+}
