@@ -39,7 +39,7 @@ private actor PairLoopback {
     }
 }
 
-@Test(arguments: [false, true]) func pairedSecurityManagers(secure: Bool) async throws {
+@Test(arguments: [false, true], [false, true]) func pairedSecurityManagers(secure: Bool, deferred: Bool) async throws {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer { try? FileManager.default.removeItem(at: directory) }
@@ -55,10 +55,23 @@ private actor PairLoopback {
     await loop.install(a, b)
     let options = PairingOptions(io: secure ? .displayYesNo : .noInputNoOutput, authenticated: secure, preferSecureConnections: secure) { _ in .accept }
     await b.setPairingOptions(options)
-    let security = try await a.pair(options: options)
+    var initiatingOptions = options
+    initiatingOptions.deferBond = deferred
+    let security = try await a.pair(options: initiatingOptions)
     #expect(security.encrypted)
     #expect(security.secureConnections == secure)
     #expect(security.authenticated == secure)
+    if deferred {
+        #expect(await initiatorStore.bond(for: remote) == nil)
+        if !secure {
+            await a.discardDeferredBond()
+            #expect(await initiatorStore.bond(for: remote) == nil)
+            await a.close(); await b.close()
+            return
+        }
+        try await a.commitDeferredHIDBond()
+        #expect(await initiatorStore.bond(for: remote)?.systemHID == true)
+    }
     let central = try #require(await initiatorStore.bond(for: remote))
     let peripheral = try #require(await responderStore.bond(for: local))
     #expect(central.peerKey?.key == peripheral.localKey?.key)
