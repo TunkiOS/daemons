@@ -34,6 +34,7 @@ public actor BluetoothAdapterRegistry {
     private var listeners: [UUID: AsyncStream<[ManagedBluetoothAdapter]>.Continuation] = [:]
     private var previousSnapshot: [ManagedBluetoothAdapter] = []
     private var updating = false
+    public private(set) var tabletMode = false
 
     public init(settingsURL: URL? = nil, policy: BluetoothAdminPolicy = BluetoothAdminPolicy(), openHost: @escaping OpenHost) throws {
         self.policy = policy
@@ -117,6 +118,7 @@ public actor BluetoothAdapterRegistry {
                     await host.close()
                     throw BluetoothHostError.busy
                 }
+                try await host.setTabletMode(tabletMode)
                 let enabled = !settings.disabled.contains(identifier)
                 if !enabled { await host.powerOff() }
                 records[identifier] = Record(info: info, transportID: transportID, host: enabled ? host : nil)
@@ -166,6 +168,16 @@ public actor BluetoothAdapterRegistry {
             try JSONEncoder().encode(next).write(to: settingsURL, options: .atomic)
         }
         settings = next
+    }
+
+    public func setTabletMode(_ enabled: Bool) async throws {
+        tabletMode = enabled
+        var failure: (any Error)?
+        for host in records.values.compactMap(\.host) {
+            do { try await host.setTabletMode(enabled) }
+            catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
     }
 
     public func setAllowedServices(_ services: [BluetoothUUID]) async throws {
