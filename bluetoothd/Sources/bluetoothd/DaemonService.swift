@@ -315,6 +315,7 @@ private actor PeerSession {
             }
             return .link(Self.link(try await host.pair(owner: owner, peer: try BluetoothPeer(peer), options: options, systemHID: systemHID)))
         case .removeBond(let peer): try requirePrivilege(); try await host.removeBond(try BluetoothPeer(peer))
+        case .bondState(let peer): try requirePrivilege(); return .bondState(await host.bondState(peer: try BluetoothPeer(peer)).rawValue)
         case .listBonds: try requirePrivilege(); return .peers(await host.bondedPeers().map(\.description))
         case .exchangeMTU(let id): return .mtu(try await host.exchangeMTU(owner: owner, connection: id))
         case .readRSSI(let id): return .rssi(try await host.readRSSI(owner: owner, connection: id))
@@ -525,6 +526,8 @@ private actor PeerSession {
         case .disconnected(let id, let reason): peer.send(IPCEvent.disconnected(connection: id, reason: reason), event: true)
         case .linkUpdated(let id, let update): peer.send(IPCEvent.linkUpdated(connection: id, update: Self.linkUpdate(update)), event: true)
         case .mtuChanged(let id, let mtu): peer.send(IPCEvent.mtuChanged(connection: id, mtu: mtu), event: true)
+        case .bondStateChanged(let device, let state): peer.send(IPCEvent.bondStateChanged(peer: device.description, state: state.rawValue), event: true)
+        case .deviceKeyMissing(let device): peer.send(IPCEvent.deviceKeyMissing(peer: device.description), event: true)
         case .security(let id, let value): peer.send(IPCEvent.security(connection: id, encrypted: value.encrypted, authenticated: value.authenticated, secureConnections: value.secureConnections, keySize: value.keySize), event: true)
         case .value(let id, let value): peer.send(IPCEvent.value(connection: id, handle: value.handle, data: value.value, indication: value.indication), event: true)
         case .databaseChanged(let id): peer.send(IPCEvent.databaseChanged(connection: id), event: true)
