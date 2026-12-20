@@ -326,6 +326,9 @@ public actor LEAdapter {
     /// Whether the controller currently has a pending connection procedure.
     public func connecting() -> Bool { connectionWaiter != nil }
 
+    /// The peer targeted by the pending connection procedure, if any.
+    public func connectingPeer() -> BluetoothPeer? { connectionWaiter?.peer }
+
     /// Enable or disable active/passive legacy discovery; clients filter reports independently.
     public func setScan(enabled: Bool, active: Bool = true, filterDuplicates: Bool = false) async throws {
         guard info != nil else { throw BluetoothHostError.unavailable }
