@@ -44,6 +44,7 @@ public actor ATTBearer {
     private let database: LocalGATTDatabase
     private let transmit: @Sendable (Data) async throws -> Void
     private let terminate: @Sendable () async -> Void
+    private let mtuChanged: @Sendable (UInt16) async -> Void
     private let bondStore: BondStore?
     private var requests: [Request] = []
     private var active: Request?
@@ -64,7 +65,8 @@ public actor ATTBearer {
 
     public init(peer: BluetoothPeer, database: LocalGATTDatabase, preferredMTU: UInt16 = 247,
                 bondStore: BondStore? = nil, sharedState: ATTClientState = ATTClientState(), enhancedMTU: UInt16? = nil, transmit: @escaping @Sendable (Data) async throws -> Void,
-                terminate: @escaping @Sendable () async -> Void) {
+                terminate: @escaping @Sendable () async -> Void,
+                mtuChanged: @escaping @Sendable (UInt16) async -> Void = { _ in }) {
         self.peer = peer
         self.database = database
         self.bondStore = bondStore
@@ -74,6 +76,7 @@ public actor ATTBearer {
         self.preferredMTU = min(max(preferredMTU, 23), 517)
         self.transmit = transmit
         self.terminate = terminate
+        self.mtuChanged = mtuChanged
     }
 
     public func setSecurity(_ value: LinkSecurity) async {
@@ -138,6 +141,7 @@ public actor ATTBearer {
         guard (23...517).contains(response.serverMTU) else { throw BluetoothHostError.invalidPacket }
         mtu = min(preferredMTU, response.serverMTU)
         exchangedMTU = true
+        await mtuChanged(mtu)
         return mtu
     }
 
@@ -299,6 +303,9 @@ public actor ATTBearer {
         if opcode.type == .request { peerRequestPending = false }
         serverProcessing = false
         processServerQueue()
+        if opcode == .maximumTransmissionUnitRequest, response?.first == ATTOpcode.maximumTransmissionUnitResponse.rawValue {
+            await mtuChanged(mtu)
+        }
     }
 
     private func respond(_ opcode: ATTOpcode, _ bytes: Data) async throws -> Data? {
