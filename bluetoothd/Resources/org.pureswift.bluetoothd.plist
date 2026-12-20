@@ -3,11 +3,14 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>org.puredarwin.bluetoothd</string>
+    <string>org.pureswift.bluetoothd</string>
     <key>ProgramArguments</key>
     <array><string>/usr/sbin/bluetoothd</string></array>
     <key>MachServices</key>
-    <dict><key>org.puredarwin.bluetoothd</key><true/></dict>
+    <dict>
+        <key>org.pureswift.bluetoothd</key><true/>
+        <key>org.puredarwin.bluetoothd</key><true/>
+    </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
     <key>ThrottleInterval</key><integer>5</integer>
