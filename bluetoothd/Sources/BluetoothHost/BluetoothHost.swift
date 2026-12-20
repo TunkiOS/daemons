@@ -1017,6 +1017,14 @@ public actor BluetoothHost {
         channelListeners[psm] = (owner, secure)
     }
 
+    public func publishChannel(owner: UUID, secure: Bool) throws -> UInt16 {
+        guard let psm = (UInt16(0x80)...UInt16(0xff)).first(where: { channelListeners[$0] == nil }) else {
+            throw BluetoothHostError.insufficientResources
+        }
+        try listenChannel(owner: owner, psm: psm, secure: secure)
+        return psm
+    }
+
     public func unlistenChannel(owner: UUID, psm: UInt16) throws {
         guard channelListeners[psm]?.owner == owner else { throw BluetoothHostError.unauthorized }
         channelListeners.removeValue(forKey: psm)
@@ -1027,11 +1035,11 @@ public actor BluetoothHost {
             guard let context = connections[connection], context.enhanced.count < 5, await context.security.security.encrypted else { return false }
             do { try await attachEnhanced(connection: connection, channel: channel); return true } catch { return false }
         }
-        guard let listener = channelListeners[channel.psm], var context = connections[connection] else { return false }
+        guard let listener = channelListeners[channel.psm], let context = connections[connection] else { return false }
         if listener.secure, !(await context.security.security.encrypted) { return false }
+        guard channelListeners[channel.psm]?.owner == listener.owner, let current = connections[connection] else { return false }
         channels[channel.identifier] = (listener.owner, connection, channel)
-        context.owners.insert(listener.owner)
-        connections[connection] = context
+        addOwner(listener.owner, to: current.link)
         emit(.incomingChannel(connection, channel.identifier, channel.psm), to: listener.owner)
         return true
     }
@@ -1043,6 +1051,11 @@ public actor BluetoothHost {
         guard connections[connection]?.owners.contains(owner) == true else { await channel.close(); throw BluetoothHostError.disconnected }
         channels[channel.identifier] = (owner, connection, channel)
         return channel.identifier
+    }
+
+    public func channelInfo(owner: UUID, identifier: UUID) throws -> (psm: UInt16, localMTU: UInt16, remoteMTU: UInt16) {
+        guard let record = channels[identifier], record.owner == owner else { throw BluetoothHostError.unauthorized }
+        return (record.channel.psm, record.channel.localMTU, record.channel.remoteMTU)
     }
 
     public func sendChannel(owner: UUID, identifier: UUID, data: Data) async throws {
