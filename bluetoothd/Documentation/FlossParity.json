@@ -91,7 +91,7 @@
         {"method": "OnDeviceFound", "phase": 1, "status": "present", "native": "advertisement"},
         {"method": "OnDeviceCleared", "phase": 1, "status": "missing"},
         {"method": "OnDeviceKeyMissing", "phase": 1, "status": "partial", "native": "security failures; no dedicated event"},
-        {"method": "OnDiscoveringChanged", "phase": 1, "status": "partial", "native": "scan request results"},
+        {"method": "OnDiscoveringChanged", "phase": 1, "status": "present", "native": "discoveryChanged; explicit device callback"},
         {"method": "OnSspRequest", "phase": 1, "status": "present", "native": "pairingPrompt"},
         {"method": "OnPinRequest", "phase": 2, "status": "deferred"},
         {"method": "OnPinDisplay", "phase": 2, "status": "deferred"},
@@ -128,8 +128,8 @@
         {"method": "IsLeExtendedAdvertisingSupported", "phase": 1, "status": "partial", "native": "status.features and createAdvertisingSet"},
         {"method": "StartDiscovery", "phase": 1, "status": "present", "native": "startScan"},
         {"method": "CancelDiscovery", "phase": 1, "status": "present", "native": "stopScan"},
-        {"method": "IsDiscovering", "phase": 1, "status": "missing"},
-        {"method": "GetDiscoveryEndMillis", "phase": 1, "status": "missing"},
+        {"method": "IsDiscovering", "phase": 1, "status": "present", "native": "discoveryStatus.discovering"},
+        {"method": "GetDiscoveryEndMillis", "phase": 1, "status": "present", "native": "discoveryStatus.remainingMilliseconds for timed discovery; indefinite scans have no deadline"},
         {"method": "CreateBond", "phase": 1, "status": "present", "native": "pair"},
         {"method": "CancelBondProcess", "phase": 1, "status": "partial", "native": "request cancellation"},
         {"method": "RemoveBond", "phase": 1, "status": "present", "native": "removeBond"},
@@ -168,7 +168,9 @@
         {"method": "GetDumpsys", "phase": 1, "status": "partial", "native": "controllerDiagnostics"}
       ],
       "host_test_examples": [
-        "localNameAndRemoteDevicePropertiesPersist"
+        "localNameAndRemoteDevicePropertiesPersist",
+        "timedDiscoveryExpiresOnlyItsOwnLease",
+        "hidProfileForwardsReportsAndSupportsAdministrativeAccess"
       ]
     },
     "org.chromium.bluetooth.SocketManagerCallback": {
@@ -230,11 +232,11 @@
       "methods": [
         {"method": "GetConnectable", "phase": 2, "status": "deferred"},
         {"method": "SetConnectable", "phase": 2, "status": "deferred"},
-        {"method": "GetAlias", "phase": 1, "status": "missing"},
-        {"method": "GetModalias", "phase": 1, "status": "missing"},
-        {"method": "GetHIDReport", "phase": 1, "status": "missing"},
-        {"method": "SetHIDReport", "phase": 1, "status": "missing"},
-        {"method": "SendHIDData", "phase": 1, "status": "missing"}
+        {"method": "GetAlias", "phase": 1, "status": "present", "native": "getLocalName"},
+        {"method": "GetModalias", "phase": 1, "status": "partial", "native": "controllerModalias reports the actual USB controller ID; stack placeholder differs"},
+        {"method": "GetHIDReport", "phase": 1, "status": "present", "native": "readHIDReport on an authenticated system HOGP profile"},
+        {"method": "SetHIDReport", "phase": 1, "status": "present", "native": "writeHIDReport by service, type and ID"},
+        {"method": "SendHIDData", "phase": 1, "status": "present", "native": "writeHIDReport output report"}
       ]
     },
     "org.chromium.bluetooth.AdminPolicyCallback": {
@@ -316,14 +318,15 @@
       ],
       "host_test_examples": [
         "advertisementMonitorHysteresisAndExpiry",
-        "advertisementMonitorOwnsIndependentScanLease"
+        "advertisementMonitorOwnsIndependentScanLease",
+        "advertisingAddressRespectsControllerPrivacyAndOwnership"
       ]
     },
     "org.chromium.bluetooth.AdvertisingSetCallback": {
       "source": "service/src/iface_bluetooth_gatt.rs",
       "methods": [
         {"method": "OnAdvertisingSetStarted", "phase": 1, "status": "present", "native": "createAdvertisingSet response"},
-        {"method": "OnOwnAddressRead", "phase": 1, "status": "missing"},
+        {"method": "OnOwnAddressRead", "phase": 1, "status": "partial", "native": "advertisingAddress response; public address or unknown controller-managed private address"},
         {"method": "OnAdvertisingSetStopped", "phase": 1, "status": "present", "native": "advertisingStopped, removeAdvertisingSet response"},
         {"method": "OnAdvertisingEnabled", "phase": 1, "status": "present", "native": "enableAdvertisingSet response"},
         {"method": "OnAdvertisingDataSet", "phase": 1, "status": "present", "native": "setAdvertisingData response"},
@@ -341,7 +344,7 @@
     "org.chromium.bluetooth.BluetoothGatt": {
       "source": "service/src/iface_bluetooth_gatt.rs",
       "methods": [
-        {"method": "IsMsftSupported", "phase": 1, "status": "missing"},
+        {"method": "IsMsftSupported", "phase": 1, "status": "present", "native": "scannerHardwareOffload reports false; software monitors provide found/lost behavior"},
         {"method": "RegisterScannerCallback", "phase": 1, "status": "partial", "native": "XPC events"},
         {"method": "UnregisterScannerCallback", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
         {"method": "RegisterScanner", "phase": 1, "status": "partial", "native": "independent monitor UUIDs; one unrestricted scan lease per session"},
@@ -353,7 +356,7 @@
         {"method": "UnregisterAdvertiserCallback", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
         {"method": "StartAdvertisingSet", "phase": 1, "status": "present", "native": "createAdvertisingSet"},
         {"method": "StopAdvertisingSet", "phase": 1, "status": "present", "native": "removeAdvertisingSet"},
-        {"method": "GetOwnAddress", "phase": 1, "status": "missing"},
+        {"method": "GetOwnAddress", "phase": 1, "status": "partial", "native": "advertisingAddress; controller-generated RPA unavailable through standard HCI for an undirected set"},
         {"method": "EnableAdvertisingSet", "phase": 1, "status": "present", "native": "enableAdvertisingSet"},
         {"method": "SetAdvertisingData", "phase": 1, "status": "present", "native": "setAdvertisingData"},
         {"method": "SetRawAdvertisingData", "phase": 1, "status": "present", "native": "setAdvertisingData"},
@@ -483,11 +486,11 @@
         {"method": "FetchDiscoverableMode", "phase": 2, "status": "deferred"},
         {"method": "FetchConnectable", "phase": 2, "status": "deferred"},
         {"method": "SetConnectable", "phase": 2, "status": "deferred"},
-        {"method": "FetchAlias", "phase": 1, "status": "missing"},
-        {"method": "GetModalias", "phase": 1, "status": "missing"},
-        {"method": "GetHIDReport", "phase": 1, "status": "missing"},
-        {"method": "SetHIDReport", "phase": 1, "status": "missing"},
-        {"method": "SendHIDData", "phase": 1, "status": "missing"},
+        {"method": "FetchAlias", "phase": 1, "status": "present", "native": "getLocalName"},
+        {"method": "GetModalias", "phase": 1, "status": "partial", "native": "controllerModalias reports the actual USB controller ID; stack placeholder differs"},
+        {"method": "GetHIDReport", "phase": 1, "status": "present", "native": "readHIDReport on an authenticated system HOGP profile"},
+        {"method": "SetHIDReport", "phase": 1, "status": "present", "native": "writeHIDReport by service, type and ID"},
+        {"method": "SendHIDData", "phase": 1, "status": "present", "native": "writeHIDReport output report"},
         {"method": "SendHIDVirtualUnplug", "phase": 2, "status": "deferred"}
       ]
     },
@@ -497,10 +500,10 @@
         {"method": "OnFetchDiscoverableModeComplete", "phase": 2, "status": "deferred"},
         {"method": "OnFetchConnectableComplete", "phase": 2, "status": "deferred"},
         {"method": "OnSetConnectableComplete", "phase": 2, "status": "deferred"},
-        {"method": "OnFetchAliasComplete", "phase": 1, "status": "missing"},
-        {"method": "OnGetHIDReportComplete", "phase": 1, "status": "missing"},
-        {"method": "OnSetHIDReportComplete", "phase": 1, "status": "missing"},
-        {"method": "OnSendHIDDataComplete", "phase": 1, "status": "missing"},
+        {"method": "OnFetchAliasComplete", "phase": 1, "status": "present", "native": "getLocalName response"},
+        {"method": "OnGetHIDReportComplete", "phase": 1, "status": "present", "native": "readHIDReport response"},
+        {"method": "OnSetHIDReportComplete", "phase": 1, "status": "present", "native": "writeHIDReport response"},
+        {"method": "OnSendHIDDataComplete", "phase": 1, "status": "present", "native": "writeHIDReport response for output report"},
         {"method": "OnSendHIDVirtualUnplugComplete", "phase": 2, "status": "deferred"}
       ]
     },
