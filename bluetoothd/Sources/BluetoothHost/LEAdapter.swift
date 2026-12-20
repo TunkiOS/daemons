@@ -200,6 +200,7 @@ public actor LEAdapter {
     private var advertisingEnabled = false
     private var legacySet: UInt8?
     private var advertisingSets: [UInt8: LEAdvertisingParameters] = [:]
+    private var advertisingAddressTypes: [UInt8: UInt8] = [:]
     private var advertisingActive: Set<UInt8> = []
     private var periodicActive: Set<UInt8> = []
     private var partialReports: [String: Data] = [:]
@@ -403,13 +404,16 @@ public actor LEAdapter {
         guard let info, info.extendedAdvertising else { throw BluetoothHostError.unsupported }
         guard let handle = (UInt8(0)..<min(info.advertisingSets, 0xf0)).first(where: { advertisingSets[$0] == nil }) else { throw BluetoothHostError.insufficientResources }
         advertisingSets[handle] = parameters
+        let addressType = ownAddressType
         do {
-            _ = try await controller.command(opcode: 0x2036, parameters: parameters.command(handle: handle, addressType: ownAddressType))
+            _ = try await controller.command(opcode: 0x2036, parameters: parameters.command(handle: handle, addressType: addressType))
+            advertisingAddressTypes[handle] = addressType
             try await setAdvertisingData(handle, data: data, scanResponse: false)
             try await setAdvertisingData(handle, data: scanResponse, scanResponse: true)
             return handle
         } catch {
             advertisingSets.removeValue(forKey: handle)
+            advertisingAddressTypes.removeValue(forKey: handle)
             _ = try? await controller.command(opcode: 0x203c, parameters: Data([handle]))
             throw error
         }
@@ -428,8 +432,17 @@ public actor LEAdapter {
 
     public func updateAdvertisingParameters(_ handle: UInt8, parameters: LEAdvertisingParameters) async throws {
         guard advertisingSets[handle] != nil, !advertisingActive.contains(handle), !periodicActive.contains(handle) else { throw BluetoothHostError.busy }
-        _ = try await controller.command(opcode: 0x2036, parameters: parameters.command(handle: handle, addressType: ownAddressType))
+        let addressType = ownAddressType
+        _ = try await controller.command(opcode: 0x2036, parameters: parameters.command(handle: handle, addressType: addressType))
         advertisingSets[handle] = parameters
+        advertisingAddressTypes[handle] = addressType
+    }
+
+    /// The configured public address, or nil if the controller manages a private address.
+    public func advertisingAddress(_ handle: UInt8) throws -> BluetoothPeer? {
+        guard let info, let addressType = advertisingAddressTypes[handle] else { throw BluetoothHostError.invalidHandle }
+        guard addressType == 0 else { return nil }
+        return try BluetoothPeer(address: info.address, type: 0)
     }
 
     public func enableAdvertisingSet(_ handle: UInt8, enabled: Bool, duration: UInt16 = 0, maximumEvents: UInt8 = 0) async throws {
@@ -462,6 +475,7 @@ public actor LEAdapter {
         if advertisingActive.contains(handle) { try await enableAdvertisingSet(handle, enabled: false) }
         _ = try await controller.command(opcode: 0x203c, parameters: Data([handle]))
         advertisingSets.removeValue(forKey: handle)
+        advertisingAddressTypes.removeValue(forKey: handle)
     }
 
     private func advertisingFragments(_ data: Data, maximum: Int) -> [Data] {
@@ -722,7 +736,7 @@ public actor LEAdapter {
         scanEnabled = false
         advertisingEnabled = false
         legacySet = nil
-        advertisingSets.removeAll(); advertisingActive.removeAll(); periodicActive.removeAll(); partialReports.removeAll(); ownAddressType = 0
+        advertisingSets.removeAll(); advertisingAddressTypes.removeAll(); advertisingActive.removeAll(); periodicActive.removeAll(); partialReports.removeAll(); ownAddressType = 0
         reassembler.reset()
         if let pending = connectionWaiter { finishConnection(pending.id, result: .failure(error)) }
         for link in links.values { emit(.disconnected(link, reason: 0x16)) }
