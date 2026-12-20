@@ -1,0 +1,33 @@
+# bluetoothd
+
+PureDarwin's userspace Bluetooth host daemon. The daemon opens the USB HCI user client provided by the kernel driver and owns HCI, L2CAP, SMP, ATT and GATT in userspace. Bluetooth protocol types come from PureSwift/Bluetooth. The launchd label and primary Mach service are `org.pureswift.bluetoothd`. The previous `org.puredarwin.bluetoothd` Mach service remains an alias for existing clients.
+
+## Build
+
+Use Swift 6.2 or later and CMake 3.26 or later. The package builds and tests on macOS. Running the daemon requires PureDarwin and its USB HCI driver.
+
+```sh
+swift test --package-path bluetoothd
+swift build --package-path bluetoothd
+cmake -S . -B build -DBLUETOOTHD_PURE_DARWIN=ON
+cmake --build build
+cmake --install build --prefix /path/to/image-root
+```
+
+CMake supports `BLUETOOTHD_SWIFT_TARGET`, `BLUETOOTHD_SWIFT_SDK`, `BLUETOOTHD_SDK_PATH`, `BLUETOOTHD_TOOLCHAIN`, `BLUETOOTHD_SWIFT_FLAGS` and `BLUETOOTHD_SWIFT_SCRATCH` for an explicit target toolchain. The staged executables are `/usr/sbin/bluetoothd` and `/usr/bin/btutil`. Set `BLUETOOTHD_PURE_DARWIN=ON` to also stage the launchd configuration. Sign the daemon with `Resources/bluetoothd.entitlements` when preparing the system image. An offline image build may set `BLUETOOTHD_VENDOR_PATH` to a directory containing the exact source revisions in `Package.resolved` (`Bluetooth`, `Socket`, `swift-crypto`, `swift-system` and their transitive dependencies). If host build plugins are disabled for cross compilation, generate the assigned-number definitions with the pinned package's host generator before compiling the target.
+
+## LE host interfaces
+
+- GATT clients discover primary and secondary services, included services, characteristics and descriptors by handle, with reads, offsets, writes, reliable writes, signed writes and notifications and indications. Remote CCCD writes aggregate per-session subscriptions; discover the CCCD before subscribing.
+- GATT servers publish services with descriptors, permissions and dynamic read/write callbacks. Local database changes signal Service Changed. The host also implements LE credit-based L2CAP channels and Enhanced ATT.
+- The adapter registry tracks USB controllers by address, supports default selection, independent per-controller bonding, administrative enable/disable and hotplug. The host supports active and passive filtered scanning, background and direct connections, controller-supported extended and periodic advertising, privacy, suspend/resume, battery service and provider reporting, MTU, PHY and data length negotiation. The IOKit notification receive right is owned by Swift System and its wakeups are delivered by Socket.
+- SMP supports LE legacy pairing, LE Secure Connections, passkeys, numeric comparison, bonding, key distribution and encrypted reconnect. Bonds are stored privately in `/var/db/bluetooth/bluetoothd-keys.json`, with import from the previous daemon's `keys` file.
+- System LE HID devices use the HID over GATT profile and the Darwin HID user device interface. The legacy `btutil status`, `scan`, `pair`, `remove` and `list` commands are retained. Administrative requests require root.
+
+The `BluetoothIPC` Swift product uses Socket 0.8.0 for native XPC connections and defines the versioned interface, including request, response and asynchronous event types. See `Sources/BluetoothIPC/Protocol.swift` for the operation definitions.
+
+## Validation
+
+The [feature inventory](Documentation/FlossParity.json) records the pinned Linux service methods, their corresponding native operations, and the remaining Phase 1 and Phase 2 work. Hardware validation is tracked separately.
+
+The test suite exercises simulated HCI transport, protocol framing, interoperating ATT peers, GATT procedures, cryptographic vectors and SMP exchanges without using the host machine's Bluetooth controller. System-image integration, real controller testing, bonded HID reconnect across reboot, third-party GATT interoperability and the remaining LE administration, observability and policy surface remain acceptance requirements for deployment. Bluetooth Classic and LE Audio are deferred to Phase 2.
