@@ -55,7 +55,7 @@ private actor ControllerBonds {
                         try DarwinHIDDevice(definition: definition, output: output)
                     }
                     try await host.adoptOpenedController()
-                    print("controller \(info.address), ready")
+                    BluetoothLogging.shared.log(.info, "controller \(info.address), ready")
                     return host
                 } catch {
                     await adapter.close()
@@ -71,7 +71,7 @@ private actor ControllerBonds {
             await registry.close()
             withExtendedLifetime(service) {}
         } catch {
-            print("bluetoothd: unable to start: \(error)")
+            BluetoothLogging.shared.log(.error, "bluetoothd: unable to start: \(error)")
             exit(1)
         }
     }
