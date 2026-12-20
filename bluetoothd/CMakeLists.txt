@@ -73,6 +73,10 @@ else()
     target_link_libraries(BluetoothHCI PUBLIC BluetoothGAP)
 
     add_subdirectory("${system_source}" "${CMAKE_BINARY_DIR}/deps/swift-system" EXCLUDE_FROM_ALL)
+    # Swift System is written for the Swift 5 language mode, and its CMake file
+    # selects Swift 6. PureDarwin's SDK exposes C globals such as mach_task_self_
+    # that Swift 6 rejects.
+    set_target_properties(SystemPackage PROPERTIES Swift_LANGUAGE_VERSION 5)
     add_library(SwiftSystem::SystemPackage ALIAS SystemPackage)
     # PureDarwin's Darwin module has one submodule per header and no Darwin.Mach,
     # while the umbrella module exports the same Mach declarations.
