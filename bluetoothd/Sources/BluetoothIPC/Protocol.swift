@@ -162,6 +162,7 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case listBonds
     case exchangeMTU(connection: UUID)
     case readRSSI(connection: UUID)
+    case refreshDevice(connection: UUID)
     case discoverServices(connection: UUID, primary: Bool, uuid: String?)
     case discoverIncludedServices(connection: UUID, service: IPCService)
     case discoverCharacteristics(connection: UUID, service: IPCService)
@@ -242,6 +243,7 @@ public enum IPCEvent: Codable, Sendable, Equatable {
     case disconnected(connection: UUID, reason: UInt8)
     case security(connection: UUID, encrypted: Bool, authenticated: Bool, secureConnections: Bool, keySize: UInt8)
     case value(connection: UUID, handle: UInt16, data: Data, indication: Bool)
+    case databaseChanged(connection: UUID)
     case serverRead(transaction: UUID, peer: String, handle: UInt16, offset: UInt16, maximumLength: Int)
     case serverWrite(transaction: UUID, peer: String, writes: [IPCValue], prepared: Bool)
     case subscription(peer: String, handle: UInt16, configuration: UInt16)
