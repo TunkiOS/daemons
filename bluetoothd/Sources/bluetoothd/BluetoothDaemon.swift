@@ -3,6 +3,38 @@ import BluetoothTransportDarwin
 import Foundation
 import Darwin
 
+private actor ControllerBonds {
+    private let directory: URL
+    private var stores: [String: BondStore] = [:]
+    private var legacyAddress: String?
+
+    init(directory: URL) throws {
+        self.directory = directory
+        let marker = directory.appendingPathComponent("legacy-controller")
+        if FileManager.default.fileExists(atPath: marker.path) {
+            legacyAddress = try String(contentsOf: marker, encoding: .utf8)
+        }
+    }
+
+    func store(address: String) throws -> BondStore {
+        if let store = stores[address] { return store }
+        let marker = directory.appendingPathComponent("legacy-controller")
+        let store: BondStore
+        if legacyAddress == nil || legacyAddress == address {
+            store = try BondStore(path: directory.appendingPathComponent("bluetoothd-keys.json"), legacyPath: directory.appendingPathComponent("keys"))
+            if legacyAddress == nil {
+                try Data(address.utf8).write(to: marker, options: .atomic)
+                legacyAddress = address
+            }
+        } else {
+            let file = "controller-" + address.replacingOccurrences(of: ":", with: "-") + ".json"
+            store = try BondStore(path: directory.appendingPathComponent(file))
+        }
+        stores[address] = store
+        return store
+    }
+}
+
 @main struct BluetoothDaemon {
     static func main() async {
         guard geteuid() == 0 else {
@@ -11,29 +43,34 @@ import Darwin
         }
         let directory = URL(fileURLWithPath: "/var/db/bluetooth", isDirectory: true)
         do {
-            let store = try BondStore(path: directory.appendingPathComponent("bluetoothd-keys.json"), legacyPath: directory.appendingPathComponent("keys"))
-            let controller = HCIController(transport: USBHCITransport())
-            let adapter = LEAdapter(controller: controller)
-            let host = BluetoothHost(adapter: adapter, store: store) { definition, output in
-                try DarwinHIDDevice(definition: definition, output: output)
-            }
-            let service = DaemonService(host: host)
-            service.start()
-            // The launchd service remains available when the controller is
-            // unplugged. Relinquish and reopen the transport on each loss.
-            while !Task.isCancelled {
-                if await host.status() == nil {
-                    do {
-                        let info = try await host.open()
-                        print("controller \(info.address), ready")
-                    } catch { print("controller unavailable: \(error)") }
+            let bonds = try ControllerBonds(directory: directory)
+            let registry = try BluetoothAdapterRegistry(settingsURL: directory.appendingPathComponent("controllers.json")) { identifier in
+                let controller = HCIController(transport: USBHCITransport(registryID: identifier))
+                let adapter = LEAdapter(controller: controller)
+                do {
+                    let info = try await adapter.open()
+                    let store = try await bonds.store(address: info.address.description)
+                    let host = BluetoothHost(adapter: adapter, store: store) { definition, output in
+                        try DarwinHIDDevice(definition: definition, output: output)
+                    }
+                    try await host.adoptOpenedController()
+                    print("controller \(info.address), ready")
+                    return host
+                } catch {
+                    await adapter.close()
+                    throw error
                 }
+            }
+            let service = DaemonService(registry: registry)
+            service.start()
+            while !Task.isCancelled {
+                await registry.refresh(transportIDs: USBHCITransport.controllers())
                 try? await Task.sleep(for: .seconds(2))
             }
-            await host.close()
+            await registry.close()
             withExtendedLifetime(service) {}
         } catch {
-            print("bluetoothd: unable to open bond store: \(error)")
+            print("bluetoothd: unable to start: \(error)")
             exit(1)
         }
     }
