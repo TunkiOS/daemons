@@ -119,6 +119,28 @@ public actor HOGPProfile {
         } catch { await close(); throw error }
     }
 
+    private func report(service: Int, type: UInt8, id: UInt8) throws -> Report {
+        guard devices.indices.contains(service), let report = devices[service].reports.first(where: { $0.type == type && $0.id == id }) else {
+            throw BluetoothHostError.invalidHandle
+        }
+        return report
+    }
+
+    /// Read the on-air value of an individual HID report characteristic.
+    public func readReport(service: Int, type: UInt8, id: UInt8) async throws -> Data {
+        let report = try report(service: service, type: type, id: id)
+        guard report.properties & 0x02 != 0 else { throw BluetoothHostError.unsupported }
+        return try await client.read(handle: report.handle)
+    }
+
+    /// Write a HID output or feature report. The report ID is a separate argument.
+    public func writeReport(service: Int, type: UInt8, id: UInt8, value: Data) async throws {
+        let report = try report(service: service, type: type, id: id)
+        guard type == 2 || type == 3, report.properties & 0x0c != 0 else { throw BluetoothHostError.unsupported }
+        guard value.count <= 512 else { throw BluetoothHostError.invalidParameter }
+        try await client.write(handle: report.handle, value: value, withResponse: report.properties & 0x08 != 0)
+    }
+
     /// Forward a report or invalidate and rebuild the profile after Service Changed.
     public func value(_ update: GATTValueUpdate) async throws {
         if update.handle == serviceChangedHandle {
