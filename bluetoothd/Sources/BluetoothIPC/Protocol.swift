@@ -101,6 +101,20 @@ public struct IPCAdapter: Codable, Sendable, Equatable {
     }
 }
 
+/// Stable controller identity and the current state of a managed adapter.
+public struct IPCManagedAdapter: Codable, Equatable, Sendable {
+    public let identifier: String
+    public let adapter: IPCAdapter
+    public let available: Bool
+    public let enabled: Bool
+    public let ready: Bool
+    public let isDefault: Bool
+    public init(identifier: String, adapter: IPCAdapter, available: Bool, enabled: Bool, ready: Bool, isDefault: Bool) {
+        self.identifier = identifier; self.adapter = adapter; self.available = available
+        self.enabled = enabled; self.ready = ready; self.isDefault = isDefault
+    }
+}
+
 public struct IPCLink: Codable, Sendable, Equatable {
     public let identifier: UUID
     public let peer: String
@@ -111,6 +125,10 @@ public struct IPCLink: Codable, Sendable, Equatable {
 /// Operations available through the versioned native XPC service.
 public enum IPCRequest: Codable, Sendable, Equatable {
     case status
+    case listAdapters
+    case selectAdapter(identifier: String?)
+    case setAdapterEnabled(identifier: String, enabled: Bool)
+    case setDefaultAdapter(identifier: String)
     case startScan(services: [String], duplicates: Bool)
     case stopScan
     case connect(peer: String)
@@ -137,6 +155,8 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case stopAdvertising
     case notify(connection: UUID, handle: UInt16, value: Data, confirm: Bool)
     case respond(transaction: UUID, status: UInt8, value: Data?)
+    case registerPairingAgent(io: UInt8, authenticated: Bool)
+    case unregisterPairingAgent
     case pairingAnswer(transaction: UUID, accepted: Bool, passkey: UInt32?)
     case listenLEChannel(psm: UInt16, secure: Bool)
     case unlistenLEChannel(psm: UInt16)
@@ -163,6 +183,7 @@ public enum IPCRequest: Codable, Sendable, Equatable {
 public enum IPCResponse: Codable, Sendable, Equatable {
     case success
     case adapter(IPCAdapter?)
+    case adapters([IPCManagedAdapter])
     case link(IPCLink)
     case peers([String])
     case services([IPCService])
@@ -181,6 +202,7 @@ public enum IPCResponse: Codable, Sendable, Equatable {
 
 public enum IPCEvent: Codable, Sendable, Equatable {
     case adapter(IPCAdapter?)
+    case adapters([IPCManagedAdapter])
     case advertisement(peer: String, data: Data, rssi: Int8?, name: String?, eventType: UInt16, sid: UInt8?)
     case connected(IPCLink)
     case disconnected(connection: UUID, reason: UInt8)
