@@ -86,6 +86,7 @@ else()
     bluetoothd_adapt_swift_target(Socket XPCConnection.swift)
     bluetoothd_adapt_swift_target(Socket XPCValue.swift)
     bluetoothd_adapt_swift_target(Socket AsyncSocketManager.swift)
+    bluetoothd_adapt_swift_target(Socket Syscalls.swift)
 
     # Use the pinned ASN.1 tree for SwiftCrypto's CMake FetchContent declaration.
     FetchContent_Declare(ASN1 SOURCE_DIR "${asn1_source}" EXCLUDE_FROM_ALL)
