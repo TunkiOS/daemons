@@ -26,6 +26,8 @@ public enum BluetoothHostEvent: Sendable {
     case advertisement(Advertisement)
     case advertisementFound(UUID, Advertisement)
     case advertisementLost(UUID, Advertisement)
+    case discoveryChanged(Bool)
+    case discoveryFinished
     case connected(LELink)
     case disconnected(UUID, UInt8)
     case linkUpdated(UUID, LELinkUpdate)
@@ -86,6 +88,8 @@ public actor BluetoothHost {
         var rssi: Int8?
     }
     private struct Scan {
+        let generation = UUID()
+        let deadline: ContinuousClock.Instant?
         let filter: LEScanFilter
         let duplicates: Bool
         let active: Bool
@@ -124,6 +128,8 @@ public actor BluetoothHost {
     private var reconnecting: [UUID: Task<LinkSecurity, any Error>] = [:]
     private var handles: [UInt16: UUID] = [:]
     private var scans: [UUID: Scan] = [:]
+    private var scanTimers: [UUID: Task<Void, Never>] = [:]
+    private var reportedDiscovery = false
     private var monitors: [UUID: (owner: UUID, active: Bool, monitor: AdvertisementMonitor)] = [:]
     private var monitorTimer: Task<Void, Never>?
     private var advertisingCache = AdvertisementCache()
@@ -233,6 +239,7 @@ public actor BluetoothHost {
     public func unregister(_ owner: UUID) async {
         eventsByOwner.removeValue(forKey: owner)?.finish()
         scans.removeValue(forKey: owner)
+        scanTimers.removeValue(forKey: owner)?.cancel()
         monitors = monitors.filter { $0.value.owner != owner }
         stopMonitorTimerIfIdle()
         backgroundConnections.removeValue(forKey: owner)
@@ -270,16 +277,53 @@ public actor BluetoothHost {
         try await startScan(owner: owner, filter: LEScanFilter(services: services), duplicates: duplicates, active: true)
     }
 
-    public func startScan(owner: UUID, filter: LEScanFilter, duplicates: Bool, active: Bool) async throws {
+    public func startScan(owner: UUID, filter: LEScanFilter, duplicates: Bool, active: Bool, durationMilliseconds: UInt32? = nil) async throws {
         guard info != nil else { throw BluetoothHostError.unavailable }
-        scans[owner] = Scan(filter: filter, duplicates: duplicates, active: active)
+        if durationMilliseconds == 0 { throw BluetoothHostError.invalidParameter }
+        let deadline = durationMilliseconds.map { ContinuousClock.now.advanced(by: .milliseconds($0)) }
+        let scan = Scan(deadline: deadline, filter: filter, duplicates: duplicates, active: active)
+        scanTimers.removeValue(forKey: owner)?.cancel()
+        scans[owner] = scan
         do { try await applyScan() }
-        catch { scans.removeValue(forKey: owner); throw error }
+        catch {
+            if scans[owner]?.generation == scan.generation { scans.removeValue(forKey: owner) }
+            throw error
+        }
+        guard let deadline, scans[owner]?.generation == scan.generation else { return }
+        scanTimers[owner] = Task { [weak self] in
+            do { try await ContinuousClock().sleep(until: deadline) }
+            catch { return }
+            await self?.finishDiscovery(owner: owner, generation: scan.generation)
+        }
     }
 
     public func stopScan(owner: UUID) async throws {
         scans.removeValue(forKey: owner)
+        scanTimers.removeValue(forKey: owner)?.cancel()
         try await applyScan()
+    }
+
+    private func finishDiscovery(owner: UUID, generation: UUID) async {
+        guard scans[owner]?.generation == generation else { return }
+        scans.removeValue(forKey: owner)
+        scanTimers.removeValue(forKey: owner)
+        try? await applyScan()
+        if scans[owner] == nil { emit(.discoveryFinished, to: owner) }
+    }
+
+    public func discoveryStatus(owner: UUID) -> (discovering: Bool, ownerActive: Bool, remainingMilliseconds: UInt64?) {
+        let remaining = scans[owner]?.deadline.map { deadline -> UInt64 in
+            let interval = max(.zero, ContinuousClock.now.duration(to: deadline)).components
+            return UInt64(interval.seconds) * 1000 + UInt64(interval.attoseconds / 1_000_000_000_000_000)
+        }
+        return (info != nil && !suspended && !scans.isEmpty, scans[owner] != nil, remaining)
+    }
+
+    private func reportDiscoveryState() {
+        let discovering = info != nil && !suspended && !scans.isEmpty
+        guard discovering != reportedDiscovery else { return }
+        reportedDiscovery = discovering
+        for owner in deviceCallbacks { emit(.discoveryChanged(discovering), to: owner) }
     }
 
     public func startAdvertisementMonitor(owner: UUID, filter: LEScanFilter, patterns: [LEAdvertisementPattern],
@@ -337,6 +381,7 @@ public actor BluetoothHost {
             try await adapter.setScan(enabled: enabled, active: hidScan || background || scans.values.contains(where: \.active) || monitors.values.contains(where: { $0.active }))
             if !enabled { advertisingCache.clear() }
         }
+        reportDiscoveryState()
     }
 
     /// Keep a connection lease that is fulfilled when the peer is discovered.
@@ -526,6 +571,24 @@ public actor BluetoothHost {
 
     public func bondedPeers() async -> [BluetoothPeer] { await store.bonds().map(\.peer) }
 
+    private func systemHIDProfile(peer: BluetoothPeer) async throws -> HOGPProfile {
+        guard await policy.isAllowed(.bit16(0x1812)) else { throw BluetoothHostError.unauthorized }
+        let identity = await store.bond(for: peer)?.peer ?? peer
+        for context in Array(connections.values) {
+            let connectedIdentity = await store.bond(for: context.link.peer)?.peer ?? context.link.peer
+            if connectedIdentity == identity, let hid = context.hid, await context.security.security.encrypted { return hid }
+        }
+        throw BluetoothHostError.unavailable
+    }
+
+    public func readHIDReport(peer: BluetoothPeer, service: Int, type: UInt8, id: UInt8) async throws -> Data {
+        try await systemHIDProfile(peer: peer).readReport(service: service, type: type, id: id)
+    }
+
+    public func writeHIDReport(peer: BluetoothPeer, service: Int, type: UInt8, id: UInt8, value: Data) async throws {
+        try await systemHIDProfile(peer: peer).writeReport(service: service, type: type, id: id, value: value)
+    }
+
     public func localName() async -> String { await store.localName() ?? ProcessInfo.processInfo.hostName }
 
     public func setLocalName(_ name: String) async throws {
@@ -712,6 +775,11 @@ public actor BluetoothHost {
         let handle = try await adapter.createAdvertisingSet(parameters: parameters, data: data, scanResponse: scanResponse)
         advertisingOwners[handle] = owner
         return handle
+    }
+
+    public func advertisingAddress(owner: UUID, handle: UInt8) async throws -> BluetoothPeer? {
+        guard advertisingOwners[handle] == owner else { throw BluetoothHostError.unauthorized }
+        return try await adapter.advertisingAddress(handle)
     }
 
     public func setAdvertisingData(owner: UUID, handle: UInt8, data: Data, scanResponse: Bool) async throws {
@@ -1295,6 +1363,7 @@ public actor BluetoothHost {
 
     private func clear() async {
         info = nil
+        reportDiscoveryState()
         advertisingCache.clear()
         for id in Array(monitors.keys) { monitors[id]?.monitor.observations.removeAll() }
         backgroundConnecting.removeAll()
