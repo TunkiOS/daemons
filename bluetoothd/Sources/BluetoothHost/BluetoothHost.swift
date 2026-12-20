@@ -24,6 +24,8 @@ public typealias HIDDeviceFactory = @Sendable (HIDDeviceDefinition, @escaping @S
 public enum BluetoothHostEvent: Sendable {
     case adapter(LEControllerInfo?)
     case advertisement(Advertisement)
+    case advertisementFound(UUID, Advertisement)
+    case advertisementLost(UUID, Advertisement)
     case connected(LELink)
     case disconnected(UUID, UInt8)
     case linkUpdated(UUID, LELinkUpdate)
@@ -91,6 +93,8 @@ public actor BluetoothHost {
     private var reconnecting: [UUID: Task<LinkSecurity, any Error>] = [:]
     private var handles: [UInt16: UUID] = [:]
     private var scans: [UUID: Scan] = [:]
+    private var monitors: [UUID: (owner: UUID, active: Bool, monitor: AdvertisementMonitor)] = [:]
+    private var monitorTimer: Task<Void, Never>?
     private var advertisingCache = AdvertisementCache()
     private var backgroundConnections: [UUID: Set<BluetoothPeer>] = [:]
     private var backgroundConnecting: Set<BluetoothPeer> = []
@@ -195,6 +199,8 @@ public actor BluetoothHost {
     public func unregister(_ owner: UUID) async {
         eventsByOwner.removeValue(forKey: owner)?.finish()
         scans.removeValue(forKey: owner)
+        monitors = monitors.filter { $0.value.owner != owner }
+        stopMonitorTimerIfIdle()
         backgroundConnections.removeValue(forKey: owner)
         batteryCallbacks.removeValue(forKey: owner)
         adminCallbacks.remove(owner)
@@ -241,11 +247,59 @@ public actor BluetoothHost {
         try await applyScan()
     }
 
+    public func startAdvertisementMonitor(owner: UUID, filter: LEScanFilter, patterns: [LEAdvertisementPattern],
+                                          active: Bool, highThreshold: Int8, lowThreshold: Int8,
+                                          timeout: UInt8, samplingPeriod: UInt8) async throws -> UUID {
+        guard info != nil else { throw BluetoothHostError.unavailable }
+        guard monitors.count < 64 else { throw BluetoothHostError.insufficientResources }
+        let monitor = try AdvertisementMonitor(filter: filter, patterns: patterns, highThreshold: highThreshold,
+                                               lowThreshold: lowThreshold, timeout: timeout, samplingPeriod: samplingPeriod)
+        let id = UUID()
+        monitors[id] = (owner, active, monitor)
+        do { try await applyScan() }
+        catch { monitors.removeValue(forKey: id); throw error }
+        if monitorTimer == nil {
+            monitorTimer = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(250)) }
+                    catch { return }
+                    guard let self else { return }
+                    await self.expireMonitors()
+                }
+            }
+        }
+        return id
+    }
+
+    public func stopAdvertisementMonitor(owner: UUID, id: UUID) async throws {
+        guard monitors[id]?.owner == owner else { throw BluetoothHostError.invalidHandle }
+        monitors.removeValue(forKey: id)
+        stopMonitorTimerIfIdle()
+        try await applyScan()
+    }
+
+    private func stopMonitorTimerIfIdle() {
+        guard monitors.isEmpty else { return }
+        monitorTimer?.cancel()
+        monitorTimer = nil
+    }
+
+    private func expireMonitors() {
+        guard !suspended, info != nil else { return }
+        let now = ContinuousClock.now
+        for id in Array(monitors.keys) {
+            guard var entry = monitors[id] else { continue }
+            let lost = entry.monitor.expire(now: now)
+            monitors[id] = entry
+            for report in lost { emit(.advertisementLost(id, report), to: entry.owner) }
+        }
+    }
+
     private func applyScan() async throws {
         if info != nil {
             let background = backgroundConnections.values.contains { !$0.isEmpty }
-            let enabled = !suspended && (!scans.isEmpty || hidScan || background)
-            try await adapter.setScan(enabled: enabled, active: hidScan || background || scans.values.contains(where: \.active))
+            let enabled = !suspended && (!scans.isEmpty || !monitors.isEmpty || hidScan || background)
+            try await adapter.setScan(enabled: enabled, active: hidScan || background || scans.values.contains(where: \.active) || monitors.values.contains(where: { $0.active }))
             if !enabled { advertisingCache.clear() }
         }
     }
@@ -573,6 +627,7 @@ public actor BluetoothHost {
         }
         for handle in enabledPeriodicSets { try await adapter.enablePeriodicAdvertising(handle, enabled: true) }
         suspended = false
+        for id in Array(monitors.keys) { monitors[id]?.monitor.resume(now: .now) }
         do { try await applyScan() }
         catch { suspended = true; throw error }
         broadcast(.suspended(false))
@@ -955,6 +1010,17 @@ public actor BluetoothHost {
             let identity = bond?.peer ?? advertisement.peer
             await observeRemoteServices(peer: identity, services: advertisement.serviceUUIDs)
             let key = AdvertisementCache.Key(advertisement)
+            if !suspended {
+                for id in Array(monitors.keys) {
+                    guard var entry = monitors[id] else { continue }
+                    let now = ContinuousClock.now
+                    let lost = entry.monitor.expire(now: now)
+                    let found = entry.monitor.observe(advertisement, identity: identity, now: now)
+                    monitors[id] = entry
+                    for report in lost { emit(.advertisementLost(id, report), to: entry.owner) }
+                    if found { emit(.advertisementFound(id, advertisement), to: entry.owner) }
+                }
+            }
             for owner in Array(scans.keys) {
                 guard var scan = scans[owner], scan.filter.matches(advertisement, identity: identity) else { continue }
                 if scan.duplicates || scan.seen[key] != advertisement.data { emit(.advertisement(advertisement), to: owner) }
@@ -1064,6 +1130,7 @@ public actor BluetoothHost {
     private func clear() async {
         info = nil
         advertisingCache.clear()
+        for id in Array(monitors.keys) { monitors[id]?.monitor.observations.removeAll() }
         backgroundConnecting.removeAll()
         for task in reconnecting.values { task.cancel() }
         reconnecting.removeAll()
