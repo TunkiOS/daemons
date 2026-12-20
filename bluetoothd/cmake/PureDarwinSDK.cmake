@@ -16,6 +16,7 @@ option(BLUETOOTHD_PUREDARWIN_SDK "Adapt vendored Mach and XPC sources to PureDar
 # The functions below present them the way the sources use them, through a C
 # module of inline wrappers that is generated into the build directory.
 set(BLUETOOTHD_SHIM_DIRECTORY "${CMAKE_BINARY_DIR}/patched/PureDarwinShims")
+set(BLUETOOTHD_XPC_TYPES CONNECTION NULL BOOL INT64 UINT64 DOUBLE STRING DATA DATE UUID ARRAY DICTIONARY)
 
 function(bluetoothd_write_shims)
     file(MAKE_DIRECTORY "${BLUETOOTHD_SHIM_DIRECTORY}")
@@ -51,10 +52,12 @@ static inline xpc_endpoint_t _Nonnull pd_xpc_endpoint_create(xpc_object_t _Nonnu
 
 static inline xpc_object_t _Nonnull pd_xpc_error_connection_invalid(void) { return XPC_ERROR_CONNECTION_INVALID; }
 static inline xpc_object_t _Nonnull pd_xpc_error_connection_interrupted(void) { return XPC_ERROR_CONNECTION_INTERRUPTED; }
-static inline xpc_type_t _Nonnull pd_xpc_type_connection(void) { return XPC_TYPE_CONNECTION; }
-
-#endif
 ")
+    foreach(type IN LISTS BLUETOOTHD_XPC_TYPES)
+        string(TOLOWER "${type}" lower)
+        file(APPEND "${BLUETOOTHD_SHIM_DIRECTORY}/PureDarwinShims.h" "static inline xpc_type_t _Nonnull pd_xpc_type_${lower}(void) { return XPC_TYPE_${type}; }\n")
+    endforeach()
+    file(APPEND "${BLUETOOTHD_SHIM_DIRECTORY}/PureDarwinShims.h" "\n#endif\n")
 endfunction()
 
 # bluetoothd_adapt_swift_target(<target> <file name>)
@@ -91,11 +94,18 @@ function(bluetoothd_adapt_swift_target target file_name)
             string(REPLACE "xpc_endpoint_create(raw.object)" "pd_xpc_endpoint_create(raw.object)" text "${text}")
             string(REPLACE "XPC_ERROR_CONNECTION_INVALID" "pd_xpc_error_connection_invalid()" text "${text}")
             string(REPLACE "XPC_ERROR_CONNECTION_INTERRUPTED" "pd_xpc_error_connection_interrupted()" text "${text}")
-            string(REPLACE "XPC_TYPE_CONNECTION" "pd_xpc_type_connection()" text "${text}")
+            foreach(type IN LISTS BLUETOOTHD_XPC_TYPES)
+                string(TOLOWER "${type}" lower)
+                string(REPLACE "XPC_TYPE_${type}" "pd_xpc_type_${lower}()" text "${text}")
+            endforeach()
             # Event handler parameters are unannotated in PureDarwin's headers, so they
             # import as optionals where Apple's import them as non-optional values.
             string(REPLACE "Self.decodeReply(reply)" "Self.decodeReply(pureDarwinUnwrap(reply))" text "${text}")
             string(REPLACE "NativeXPCObject(event)" "NativeXPCObject(pureDarwinUnwrap(event))" text "${text}")
+            string(REPLACE "return array\n" "return pureDarwinUnwrap(array)\n" text "${text}")
+            string(REPLACE "return object\n" "return pureDarwinUnwrap(object)\n" text "${text}")
+            string(REPLACE "try decode(value, budget" "try decode(pureDarwinUnwrap(value), budget" text "${text}")
+            string(REPLACE "String(validatingCString: key)" "String(validatingCString: pureDarwinUnwrap(key))" text "${text}")
             string(APPEND text "
 private func pureDarwinUnwrap<Object>(_ object: Object?) -> Object { object! }
 ")
