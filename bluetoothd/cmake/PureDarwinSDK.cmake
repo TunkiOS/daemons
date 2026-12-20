@@ -7,7 +7,8 @@ option(BLUETOOTHD_PUREDARWIN_SDK "Adapt vendored Mach and XPC sources to PureDar
 #   umbrella module exports the same declarations;
 # - C globals such as mach_task_self_ are shared mutable state in Swift 6, and the
 #   task port macro is not importable;
-# - XPC connections and endpoints are distinct object types, the XPC error and type
+# - XPC connections and endpoints are distinct object types, event handler objects
+#   import as optionals, the XPC error and type
 #   constants are cast macros Swift cannot import, and several creation functions
 #   return optionals;
 # - libSystem does not export mach_port_guard and mach_port_unguard, so the guard
@@ -91,6 +92,13 @@ function(bluetoothd_adapt_swift_target target file_name)
             string(REPLACE "XPC_ERROR_CONNECTION_INVALID" "pd_xpc_error_connection_invalid()" text "${text}")
             string(REPLACE "XPC_ERROR_CONNECTION_INTERRUPTED" "pd_xpc_error_connection_interrupted()" text "${text}")
             string(REPLACE "XPC_TYPE_CONNECTION" "pd_xpc_type_connection()" text "${text}")
+            # Event handler parameters are unannotated in PureDarwin's headers, so they
+            # import as optionals where Apple's import them as non-optional values.
+            string(REPLACE "Self.decodeReply(reply)" "Self.decodeReply(pureDarwinUnwrap(reply))" text "${text}")
+            string(REPLACE "NativeXPCObject(event)" "NativeXPCObject(pureDarwinUnwrap(event))" text "${text}")
+            string(APPEND text "
+private func pureDarwinUnwrap<Object>(_ object: Object?) -> Object { object! }
+")
         endif()
         if(text MATCHES "mach_port_guard\\(")
             string(REPLACE "mach_port_unguard(" "pureDarwinMachPortUnguard(" text "${text}")
