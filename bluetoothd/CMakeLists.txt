@@ -121,6 +121,7 @@ target_link_libraries(CDarwinHCI PUBLIC "-framework IOKit" "-framework CoreFound
 
 bluetoothd_swift_target(BluetoothHost STATIC)
 target_link_libraries(BluetoothHost PUBLIC Bluetooth BluetoothGAP BluetoothHCI BluetoothGATT Crypto)
+bluetoothd_adapt_swift_target(BluetoothHost SMPAlgorithms.swift)
 bluetoothd_swift_target(BluetoothTransportDarwin STATIC)
 target_link_libraries(BluetoothTransportDarwin PUBLIC BluetoothHost CDarwinHCI SystemPackage Socket)
 bluetoothd_swift_target(BluetoothIPC STATIC)
