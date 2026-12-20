@@ -190,6 +190,10 @@ public actor LocalGATTDatabase {
         try update(owner: systemOwner, handle: handle, value: Data(name.utf8))
     }
 
+    public func serviceUUIDs() -> [BluetoothUUID] {
+        Set(services.values.map { $0.uuid.bit128 }).sorted { $0.rawValue < $1.rawValue }
+    }
+
     public func serviceChangedHandle() -> UInt16? { systemHandles?.changed }
     public func clientFeaturesHandle() -> UInt16? { systemHandles?.features }
     public func databaseHashHandle() -> UInt16? { systemHandles?.hash }
