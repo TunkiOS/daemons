@@ -258,6 +258,17 @@ private actor PeerSession {
         case .filteredScan(let filter, let active, let duplicates):
             try await host.startScan(owner: owner, filter: Self.scanFilter(filter), duplicates: duplicates, active: active)
         case .stopScan: try await host.stopScan(owner: owner)
+        case .startTimedDiscovery(let filter, let active, let duplicates, let duration):
+            try await host.startScan(owner: owner, filter: Self.scanFilter(filter), duplicates: duplicates, active: active, durationMilliseconds: duration)
+        case .scannerHardwareOffload:
+            // Monitoring is implemented in the host, without vendor offload.
+            return .scannerHardwareOffload(false)
+        case .controllerModalias:
+            guard let transport = await host.status()?.transport else { throw BluetoothHostError.unavailable }
+            return .controllerModalias(String(format: "usb:v%04Xp%04Xd%04X", transport.vendor, transport.product, transport.release))
+        case .discoveryStatus:
+            let status = await host.discoveryStatus(owner: owner)
+            return .discoveryStatus(discovering: status.discovering, ownerActive: status.ownerActive, remainingMilliseconds: status.remainingMilliseconds)
         case .startAdvertisementMonitor(let filter, let patterns, let active, let high, let low, let timeout, let period):
             let values = try patterns.map { try LEAdvertisementPattern(type: $0.type, offset: $0.offset, content: $0.content) }
             return .advertisementMonitor(try await host.startAdvertisementMonitor(owner: owner, filter: Self.scanFilter(filter),
@@ -329,6 +340,7 @@ private actor PeerSession {
         case .configurePeriodicAdvertising(let handle, let intervalMin, let intervalMax, let includePower, let data): try await host.configurePeriodicAdvertising(owner: owner, handle: handle, parameters: .init(intervalMin: intervalMin, intervalMax: intervalMax, includeTransmitPower: includePower), data: data)
         case .enablePeriodicAdvertising(let handle, let enabled): try await host.enablePeriodicAdvertising(owner: owner, handle: handle, enabled: enabled)
         case .removeAdvertisingSet(let handle): try await host.removeAdvertisingSet(owner: owner, handle: handle)
+        case .advertisingAddress(let handle): return .advertisingAddress(try await host.advertisingAddress(owner: owner, handle: handle)?.description)
         case .configurePrivacy(let enabled): try requirePrivilege(); try await host.configurePrivacy(enabled: enabled)
         case .suspend: try requirePrivilege(); try await host.suspend()
         case .resume: try requirePrivilege(); try await host.resume()
@@ -360,6 +372,12 @@ private actor PeerSession {
         case .refreshRemoteDevice(let connection):
             return .remoteDevice(Self.deviceInfo(try await host.refreshRemoteDevice(owner: owner, connection: connection)))
         case .setDeviceCallback(let enabled): try requirePrivilege(); await host.setDeviceCallback(owner: owner, enabled: enabled)
+        case .readHIDReport(let device, let service, let type, let id):
+            try requirePrivilege()
+            return .data(try await host.readHIDReport(peer: BluetoothPeer(device), service: service, type: type, id: id))
+        case .writeHIDReport(let device, let service, let type, let id, let value):
+            try requirePrivilege()
+            try await host.writeHIDReport(peer: BluetoothPeer(device), service: service, type: type, id: id, value: value)
         case .controllerDiagnostics:
             try requirePrivilege()
             let value = await host.adapter.controller.statistics()
@@ -447,6 +465,8 @@ private actor PeerSession {
                 peer.sendLine("\(advertisement.peer) \(rssi) dBm \(hid)\(advertisement.localName ?? "")\n")
             }
             peer.send(IPCEvent.advertisement(peer: advertisement.peer.description, data: advertisement.data, rssi: advertisement.rssi, name: advertisement.localName, eventType: advertisement.eventType, sid: advertisement.sid), event: true)
+        case .discoveryChanged(let discovering): peer.send(IPCEvent.discoveryChanged(discovering), event: true)
+        case .discoveryFinished: peer.send(IPCEvent.discoveryFinished, event: true)
         case .advertisementFound(let id, let report):
             peer.send(IPCEvent.advertisementFound(id: id, peer: report.peer.description, data: report.data, rssi: report.rssi,
                                                   name: report.localName, eventType: report.eventType, sid: report.sid), event: true)
