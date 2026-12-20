@@ -32,6 +32,7 @@ public struct PairingOptions: Sendable {
     public var preferSecureConnections: Bool
     public var fixedPasskey: UInt32?
     public var agent: PairingAgent
+    var deferBond = false
 
     public init(io: PairingIO = .displayOnly, authenticated: Bool = true, bonding: Bool = true,
                 preferSecureConnections: Bool = true, fixedPasskey: UInt32? = nil, agent: @escaping PairingAgent) {
@@ -107,6 +108,7 @@ public actor SecurityManager {
     private let replyKey: @Sendable (Data?) async throws -> Void
     private let changed: @Sendable (LinkSecurity) async -> Void
     private var pairing: Pairing?
+    private var deferredBond: BluetoothBond?
     private var defaultOptions: PairingOptions?
     private var pendingOptions: PairingOptions?
     private var waiter: CheckedContinuation<LinkSecurity, any Error>?
@@ -157,7 +159,7 @@ public actor SecurityManager {
 
     /// Start an explicitly authorized pairing transaction.
     public func pair(options: PairingOptions) async throws -> LinkSecurity {
-        guard !closed, waiter == nil, pairing == nil else { throw BluetoothHostError.busy }
+        guard !closed, waiter == nil, pairing == nil, deferredBond == nil else { throw BluetoothHostError.busy }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 waiter = continuation
@@ -539,11 +541,22 @@ public actor SecurityManager {
                 // bond merely by being announced during a new pairing.
                 guard state.explicit, let previous = await store.bond(for: link.peer), previous.peer == existing.peer else { throw SMPFailure(0x05) }
             }
-            try await store.save(state.bond, replacing: state.explicit)
+            if state.options.deferBond { deferredBond = state.bond }
+            else { try await store.save(state.bond, replacing: state.explicit) }
         }
         pairing = nil
         complete(security)
     }
+
+    /// Commit a new system HID bond only after the HID profile has initialized.
+    func commitDeferredHIDBond() async throws {
+        guard !closed, security.encrypted, var bond = deferredBond else { throw BluetoothHostError.unauthorized }
+        bond.systemHID = true
+        try await store.save(bond, replacing: true)
+        deferredBond = nil
+    }
+
+    func discardDeferredBond() { deferredBond = nil }
 
     private func armTimer() {
         timer?.cancel()
@@ -575,6 +588,7 @@ public actor SecurityManager {
 
     public func close() async {
         closed = true
+        deferredBond = nil
         incoming.removeAll()
         await fail(BluetoothHostError.disconnected, notify: false)
     }
