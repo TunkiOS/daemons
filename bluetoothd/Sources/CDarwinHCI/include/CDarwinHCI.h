@@ -11,6 +11,9 @@ typedef struct BluetoothHIDDevice BluetoothHIDDevice;
 typedef IOReturn (*BluetoothHIDOutput)(void *context, uint8_t type, uint8_t reportID, const uint8_t *report, size_t length);
 typedef void (*BluetoothHIDRelease)(void *context);
 
+/// The calling task's port, read through the macro so Swift sees no shared mutable global.
+static inline mach_port_t BluetoothTaskSelf(void) { return mach_task_self(); }
+
 /// Create and activate a virtual HID device with an output report callback.
 BluetoothHIDDevice *BluetoothHIDCreate(CFDictionaryRef properties, void *context, BluetoothHIDOutput output, BluetoothHIDRelease release);
 /// Deliver an input report to the system HID device.
