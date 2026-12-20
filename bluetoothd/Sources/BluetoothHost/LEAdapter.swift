@@ -191,6 +191,7 @@ public actor LEAdapter {
         let stream = await controller.events()
         receiver = Task { [weak self] in
             for await event in stream { await self?.receive(event) }
+            if !Task.isCancelled { await self?.close() }
         }
         do {
             let transport = try await controller.open()
@@ -249,6 +250,9 @@ public actor LEAdapter {
     }
 
     public func connectedLinks() -> [LELink] { Array(links.values) }
+
+    /// Whether the controller currently has a pending connection procedure.
+    public func connecting() -> Bool { connectionWaiter != nil }
 
     /// Enable or disable active/passive legacy discovery; clients filter reports independently.
     public func setScan(enabled: Bool, active: Bool = true, filterDuplicates: Bool = false) async throws {
