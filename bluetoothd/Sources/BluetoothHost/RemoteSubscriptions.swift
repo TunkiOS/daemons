@@ -64,6 +64,20 @@ actor RemoteSubscriptions {
         }
     }
 
+    /// Maintain the host's own Service Changed indication lease alongside application leases.
+    func observeServiceChanged(owner: UUID, service: RemoteGATTService, client: HostGATTClient) async throws {
+        guard !closed, !entries.values.contains(where: { $0.serviceChanged && $0.owners[owner] == 2 }) else { return }
+        let epoch = generation
+        for characteristic in try await client.characteristics(in: service)
+            where characteristic.uuid.bit128 == BluetoothUUID.bit16(0x2a05).bit128 && characteristic.properties & 0x20 != 0 {
+            let descriptors = try await client.descriptors(in: characteristic)
+            guard !closed, generation == epoch else { throw BluetoothHostError.disconnected }
+            remember(characteristic, descriptors: descriptors)
+            guard let descriptor = descriptors.first(where: { $0.uuid.bit128 == BluetoothUUID.bit16(0x2902).bit128 }) else { continue }
+            try await subscribe(owner: owner, descriptor: descriptor.handle, configuration: 2)
+        }
+    }
+
     func contains(descriptor: UInt16) -> Bool { entries[descriptor] != nil }
 
     func recipients(handle: UInt16) -> Set<UUID> {
