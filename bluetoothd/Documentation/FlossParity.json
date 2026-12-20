@@ -305,11 +305,15 @@
     "org.chromium.bluetooth.ScannerCallback": {
       "source": "service/src/iface_bluetooth_gatt.rs",
       "methods": [
-        {"method": "OnScannerRegistered", "phase": 1, "status": "partial", "native": "scan lease accepted via request result"},
+        {"method": "OnScannerRegistered", "phase": 1, "status": "present", "native": "startAdvertisementMonitor returns registration UUID; startScan returns lease result"},
         {"method": "OnScanResult", "phase": 1, "status": "present", "native": "advertisement"},
-        {"method": "OnAdvertisementFound", "phase": 1, "status": "missing"},
-        {"method": "OnAdvertisementLost", "phase": 1, "status": "missing"},
+        {"method": "OnAdvertisementFound", "phase": 1, "status": "present", "native": "advertisementFound; software RSSI and AD pattern monitor"},
+        {"method": "OnAdvertisementLost", "phase": 1, "status": "present", "native": "advertisementLost; software threshold and timeout monitor"},
         {"method": "OnSuspendModeChange", "phase": 1, "status": "present", "native": "suspended"}
+      ],
+      "host_test_examples": [
+        "advertisementMonitorHysteresisAndExpiry",
+        "advertisementMonitorOwnsIndependentScanLease"
       ]
     },
     "org.chromium.bluetooth.AdvertisingSetCallback": {
@@ -337,8 +341,8 @@
         {"method": "IsMsftSupported", "phase": 1, "status": "missing"},
         {"method": "RegisterScannerCallback", "phase": 1, "status": "partial", "native": "XPC events"},
         {"method": "UnregisterScannerCallback", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
-        {"method": "RegisterScanner", "phase": 1, "status": "partial", "native": "one scan lease per session"},
-        {"method": "UnregisterScanner", "phase": 1, "status": "partial", "native": "stopScan or session cleanup"},
+        {"method": "RegisterScanner", "phase": 1, "status": "partial", "native": "independent monitor UUIDs; one unrestricted scan lease per session"},
+        {"method": "UnregisterScanner", "phase": 1, "status": "present", "native": "stopScan, stopAdvertisementMonitor or session cleanup"},
         {"method": "StartScan", "phase": 1, "status": "present", "native": "filteredScan, startScan"},
         {"method": "StopScan", "phase": 1, "status": "present", "native": "stopScan"},
         {"method": "GetScanSuspendMode", "phase": 1, "status": "partial", "native": "suspended event"},
