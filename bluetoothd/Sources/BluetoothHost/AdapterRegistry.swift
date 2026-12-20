@@ -115,7 +115,7 @@ public actor BluetoothAdapterRegistry {
                     throw BluetoothHostError.busy
                 }
                 let enabled = !settings.disabled.contains(identifier)
-                if !enabled { await host.close() }
+                if !enabled { await host.powerOff() }
                 records[identifier] = Record(info: info, transportID: transportID, host: enabled ? host : nil)
                 if enabled, settings.preferred == nil {
                     var next = settings
@@ -142,7 +142,7 @@ public actor BluetoothAdapterRegistry {
             let host = record.host
             record.host = nil
             records[identifier] = record
-            await host?.close()
+            await host?.powerOff()
         } else if let transportID = record.transportID { retry.removeValue(forKey: transportID) }
         await refresh(transportIDs: Array(physicalIDs))
         publish()
