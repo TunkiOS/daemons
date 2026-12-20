@@ -256,7 +256,7 @@
       "methods": [
         {"method": "OnClientRegistered", "phase": 1, "status": "partial", "native": "session initial adapter event"},
         {"method": "OnClientConnectionState", "phase": 1, "status": "present", "native": "connected, disconnected"},
-        {"method": "OnPhyUpdate", "phase": 1, "status": "partial", "native": "setPHY response; unsolicited update not exposed"},
+        {"method": "OnPhyUpdate", "phase": 1, "status": "present", "native": "linkUpdated.phy"},
         {"method": "OnPhyRead", "phase": 1, "status": "present", "native": "readPHY result"},
         {"method": "OnSearchComplete", "phase": 1, "status": "present", "native": "discovery responses"},
         {"method": "OnCharacteristicRead", "phase": 1, "status": "present", "native": "read response"},
@@ -267,7 +267,7 @@
         {"method": "OnNotify", "phase": 1, "status": "present", "native": "value"},
         {"method": "OnReadRemoteRssi", "phase": 1, "status": "present", "native": "readRSSI response"},
         {"method": "OnConfigureMtu", "phase": 1, "status": "present", "native": "exchangeMTU response"},
-        {"method": "OnConnectionUpdated", "phase": 1, "status": "partial", "native": "updateConnection response; unsolicited update not exposed"},
+        {"method": "OnConnectionUpdated", "phase": 1, "status": "present", "native": "linkUpdated.parameters"},
         {"method": "OnServiceChanged", "phase": 1, "status": "present", "native": "automatic Service Changed observation and databaseChanged event"}
       ],
       "host_test_examples": [
@@ -288,10 +288,10 @@
         {"method": "OnExecuteWrite", "phase": 1, "status": "present", "native": "serverWrite prepared"},
         {"method": "OnNotificationSent", "phase": 1, "status": "present", "native": "notify response"},
         {"method": "OnMtuChanged", "phase": 1, "status": "partial", "native": "exchangeMTU response; no unsolicited server MTU event"},
-        {"method": "OnPhyUpdate", "phase": 1, "status": "partial", "native": "setPHY response"},
+        {"method": "OnPhyUpdate", "phase": 1, "status": "present", "native": "linkUpdated.phy"},
         {"method": "OnPhyRead", "phase": 1, "status": "present", "native": "readPHY response"},
-        {"method": "OnConnectionUpdated", "phase": 1, "status": "partial", "native": "updateConnection response"},
-        {"method": "OnSubrateChange", "phase": 1, "status": "missing"}
+        {"method": "OnConnectionUpdated", "phase": 1, "status": "present", "native": "linkUpdated.parameters"},
+        {"method": "OnSubrateChange", "phase": 1, "status": "present", "native": "linkUpdated.subrate on supported controllers"}
       ],
       "host_test_examples": [
         "invalidAttributeReturnsATTError",
