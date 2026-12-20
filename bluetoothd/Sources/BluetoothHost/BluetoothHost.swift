@@ -72,6 +72,7 @@ public actor BluetoothHost {
     private var receiver: Task<Void, Never>?
     private var hidScan = false
     private var connectingHID: Set<BluetoothPeer> = []
+    private var hidRetry: [BluetoothPeer: (attempt: Int, deadline: ContinuousClock.Instant)] = [:]
     private var advertiseOwner: UUID?
     private var advertisingOwners: [UInt8: UUID] = [:]
     private var activePairingOwner: UUID?
@@ -92,6 +93,7 @@ public actor BluetoothHost {
         let stream = await adapter.events()
         receiver = Task { [weak self] in
             for await event in stream { await self?.receive(event) }
+            if !Task.isCancelled { await self?.close() }
         }
         do {
             let info = try await adapter.open()
@@ -99,8 +101,7 @@ public actor BluetoothHost {
             try await refreshHIDScan()
             return info
         } catch {
-            receiver?.cancel()
-            receiver = nil
+            await close()
             throw error
         }
     }
@@ -205,21 +206,43 @@ public actor BluetoothHost {
     }
 
     public func pair(owner: UUID, peer: BluetoothPeer, options: PairingOptions, systemHID: Bool = false) async throws -> LELink {
+        if systemHID, !options.bonding { throw BluetoothHostError.invalidParameter }
         let link = try await connect(owner: owner, peer: peer)
         guard let context = connections[link.identifier] else { throw BluetoothHostError.disconnected }
+        var needsCommit = false
         do {
+            var reconnected = false
             if let existing = await store.bond(for: peer), let key = existing.peerKey, !options.authenticated || key.security.authenticated {
-                _ = try await context.security.reconnect()
-            } else {
-                _ = try await context.security.pair(options: options)
+                do {
+                    _ = try await context.security.reconnect()
+                    reconnected = true
+                } catch {
+                    try Task.checkCancellation()
+                    guard connections[link.identifier] != nil else { throw error }
+                }
+            }
+            if !reconnected {
+                var pairing = options
+                pairing.deferBond = systemHID
+                needsCommit = systemHID
+                _ = try await context.security.pair(options: pairing)
             }
             if systemHID {
                 try await attachHID(link.identifier)
-                try await store.markSystemHID(peer)
+                if needsCommit { try await context.security.commitDeferredHIDBond() }
+                else { try await store.markSystemHID(peer) }
+                if let bond = await store.bond(for: peer) { hidRetry.removeValue(forKey: bond.peer) }
                 try await refreshHIDScan()
             }
             return link
         } catch {
+            await context.security.discardDeferredBond()
+            if needsCommit, var failed = connections[link.identifier] {
+                await failed.hid?.close()
+                failed.hid = nil
+                failed.owners.remove(systemOwner)
+                connections[link.identifier] = failed
+            }
             try? await disconnect(owner: owner, connection: link.identifier)
             throw error
         }
@@ -227,9 +250,34 @@ public actor BluetoothHost {
 
     public func bondedPeers() async -> [BluetoothPeer] { await store.bonds().map(\.peer) }
 
+    /// Human-readable status retained by the administrative command interface.
+    public func legacyBondList() async -> [String] {
+        var lines: [String] = []
+        for bond in await store.bonds() {
+            var connected: LinkContext?
+            for context in connections.values {
+                if await store.bond(for: context.link.peer)?.peer == bond.peer { connected = context; break }
+            }
+            if let connected {
+                let name = await connected.hid?.deviceName
+                lines.append("\(bond.peer) connected\(name.map { " " + $0 } ?? "")")
+            } else if let retry = hidRetry[bond.peer], retry.deadline > ContinuousClock.now {
+                lines.append("\(bond.peer) reconnect delayed after a failure")
+            } else { lines.append("\(bond.peer) bonded") }
+        }
+        return lines.isEmpty ? ["no bonded devices"] : lines
+    }
+
+    public func legacyStatus() async -> String? {
+        guard let info else { return nil }
+        let suffix = await adapter.connecting() ? ", busy" : hidScan ? ", waiting for bonded devices" : ""
+        return "controller \(info.address)/public, ready\(suffix)"
+    }
+
     public func removeBond(_ peer: BluetoothPeer) async throws {
         let bond = await store.bond(for: peer)
         try await store.remove(peer)
+        if let bond { hidRetry.removeValue(forKey: bond.peer) }
         for context in connections.values where context.link.peer == peer || context.link.peer == bond?.peer {
             try? await adapter.disconnect(context.link)
         }
@@ -458,7 +506,14 @@ public actor BluetoothHost {
     private func value(_ id: UUID, update: GATTValueUpdate) async {
         guard let context = connections[id] else { return }
         for owner in context.owners { emit(.value(id, update), to: owner) }
-        await context.hid?.value(update)
+        do { try await context.hid?.value(update) }
+        catch {
+            if let bond = await store.bond(for: context.link.peer) {
+                let attempt = min((hidRetry[bond.peer]?.attempt ?? -1) + 1, 7)
+                hidRetry[bond.peer] = (attempt, ContinuousClock.now.advanced(by: .seconds(1 << attempt)))
+            }
+            try? await adapter.disconnect(context.link)
+        }
     }
 
     private func refreshHIDScan() async throws {
@@ -467,14 +522,17 @@ public actor BluetoothHost {
         try await applyScan()
     }
 
-    private func autoConnectHID(_ peer: BluetoothPeer) async {
-        defer { connectingHID.remove(peer) }
+    private func autoConnectHID(_ peer: BluetoothPeer, identity: BluetoothPeer) async {
+        defer { connectingHID.remove(identity) }
         do {
             let link = try await connect(owner: systemOwner, peer: peer)
             guard let context = connections[link.identifier] else { return }
             _ = try await context.security.reconnect()
             try await attachHID(link.identifier)
+            hidRetry.removeValue(forKey: identity)
         } catch {
+            let attempt = min((hidRetry[identity]?.attempt ?? -1) + 1, 7)
+            hidRetry[identity] = (attempt, ContinuousClock.now.advanced(by: .seconds(1 << attempt)))
             if let context = connections.values.first(where: { $0.link.peer == peer && $0.owners.contains(systemOwner) }) {
                 try? await disconnect(owner: systemOwner, connection: context.link.identifier)
             }
@@ -505,8 +563,10 @@ public actor BluetoothHost {
                 scans[owner] = scan
             }
             if hidScan, let bond = await store.bond(for: advertisement.peer), bond.systemHID == true,
-               !connections.values.contains(where: { $0.link.peer == advertisement.peer }), connectingHID.insert(advertisement.peer).inserted {
-                Task { [weak self] in await self?.autoConnectHID(advertisement.peer) }
+               !connections.values.contains(where: { $0.link.peer == advertisement.peer || $0.link.peer == bond.peer }),
+               hidRetry[bond.peer].map({ $0.deadline <= ContinuousClock.now }) ?? true,
+               connectingHID.insert(bond.peer).inserted {
+                Task { [weak self] in await self?.autoConnectHID(advertisement.peer, identity: bond.peer) }
             }
         case .connected(let link):
             do { _ = try ensureLink(link) } catch { try? await adapter.disconnect(link) }
