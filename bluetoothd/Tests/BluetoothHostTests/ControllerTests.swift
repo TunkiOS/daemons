@@ -146,8 +146,11 @@ private actor FakeController: HCITransport {
     let owner = UUID()
     try await host.startScan(owner: owner)
     try await host.advertise(owner: owner, data: Data([2, 1, 6]))
+    #expect(await host.scanSuspended() == false)
     try await host.suspend()
+    #expect(await host.scanSuspended() == true)
     try await host.resume()
+    #expect(await host.scanSuspended() == false)
     let commands = await fake.packets.compactMap { packet -> Data? in
         if case .command(let bytes) = packet { return bytes }
         return nil
