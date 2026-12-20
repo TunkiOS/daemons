@@ -26,7 +26,7 @@
         {"method": "Start", "phase": 1, "status": "present", "native": "setAdapterEnabled"},
         {"method": "Stop", "phase": 1, "status": "present", "native": "setAdapterEnabled"},
         {"method": "GetAdapterEnabled", "phase": 1, "status": "present", "native": "listAdapters"},
-        {"method": "RegisterCallback", "phase": 1, "status": "missing"},
+        {"method": "RegisterCallback", "phase": 1, "status": "present", "native": "setManagerCallback; native XPC subscription and initial adapter inventory"},
         {"method": "GetFlossEnabled", "phase": 1, "status": "partial", "native": "Native service enabled state via listAdapters; there is no stack selection"},
         {"method": "SetFlossEnabled", "phase": 1, "status": "partial", "native": "setAdapterEnabled; native service policy differs"},
         {"method": "GetAvailableAdapters", "phase": 1, "status": "present", "native": "listAdapters"},
@@ -89,7 +89,7 @@
         {"method": "OnNameChanged", "phase": 1, "status": "present", "native": "localNameChanged"},
         {"method": "OnDiscoverableChanged", "phase": 2, "status": "deferred"},
         {"method": "OnDeviceFound", "phase": 1, "status": "present", "native": "advertisement"},
-        {"method": "OnDeviceCleared", "phase": 1, "status": "missing"},
+        {"method": "OnDeviceCleared", "phase": 1, "status": "present", "native": "remoteDeviceCleared; 30-second freshness check retains bonded and connected peers"},
         {"method": "OnDeviceKeyMissing", "phase": 1, "status": "partial", "native": "security failures; no dedicated event"},
         {"method": "OnDiscoveringChanged", "phase": 1, "status": "present", "native": "discoveryChanged; explicit device callback"},
         {"method": "OnSspRequest", "phase": 1, "status": "present", "native": "pairingPrompt"},
@@ -105,16 +105,16 @@
       "methods": [
         {"method": "OnDeviceConnected", "phase": 1, "status": "present", "native": "connected"},
         {"method": "OnDeviceDisconnected", "phase": 1, "status": "present", "native": "disconnected"},
-        {"method": "OnDeviceConnectionFailed", "phase": 1, "status": "missing"}
+        {"method": "OnDeviceConnectionFailed", "phase": 1, "status": "present", "native": "connectionFailed; privileged connection observer"}
       ]
     },
     "org.chromium.bluetooth.Bluetooth": {
       "source": "service/src/iface_bluetooth.rs",
       "methods": [
-        {"method": "RegisterCallback", "phase": 1, "status": "missing"},
-        {"method": "UnregisterCallback", "phase": 1, "status": "missing"},
-        {"method": "RegisterConnectionCallback", "phase": 1, "status": "missing"},
-        {"method": "UnregisterConnectionCallback", "phase": 1, "status": "missing"},
+        {"method": "RegisterCallback", "phase": 1, "status": "present", "native": "XPC event stream plus setDeviceCallback enabled for global device properties"},
+        {"method": "UnregisterCallback", "phase": 1, "status": "present", "native": "setDeviceCallback disabled or XPC session cleanup"},
+        {"method": "RegisterConnectionCallback", "phase": 1, "status": "present", "native": "setConnectionCallback enabled"},
+        {"method": "UnregisterConnectionCallback", "phase": 1, "status": "present", "native": "setConnectionCallback disabled or XPC session cleanup"},
         {"method": "GetAddress", "phase": 1, "status": "present", "native": "status"},
         {"method": "GetUuids", "phase": 1, "status": "partial", "native": "discoverServices; local adapter UUID enumeration not exposed"},
         {"method": "GetName", "phase": 1, "status": "present", "native": "getLocalName"},
@@ -157,8 +157,8 @@
         {"method": "SdpSearch", "phase": 2, "status": "deferred"},
         {"method": "CreateSdpRecord", "phase": 2, "status": "deferred"},
         {"method": "RemoveSdpRecord", "phase": 2, "status": "deferred"},
-        {"method": "ConnectAllEnabledProfiles", "phase": 1, "status": "missing"},
-        {"method": "DisconnectAllEnabledProfiles", "phase": 1, "status": "missing"},
+        {"method": "ConnectAllEnabledProfiles", "phase": 1, "status": "present", "native": "connectHIDProfile for bonded LE HOGP; Classic profiles deferred"},
+        {"method": "DisconnectAllEnabledProfiles", "phase": 1, "status": "present", "native": "disconnectHIDProfile releases profile lease and pauses automatic reconnect"},
         {"method": "IsWbsSupported", "phase": 2, "status": "deferred"},
         {"method": "IsSwbSupported", "phase": 2, "status": "deferred"},
         {"method": "GetSupportedRoles", "phase": 1, "status": "partial", "native": "controller feature bits; no explicit role list"},
@@ -170,7 +170,10 @@
       "host_test_examples": [
         "localNameAndRemoteDevicePropertiesPersist",
         "timedDiscoveryExpiresOnlyItsOwnLease",
-        "hidProfileForwardsReportsAndSupportsAdministrativeAccess"
+        "hidProfileForwardsReportsAndSupportsAdministrativeAccess",
+        "remoteDiscoveryFreshnessClearsUnbondedDevices",
+        "connectionObserverReceivesPhysicalLinkAndFailureEvents",
+        "manualHIDDisconnectPausesAutomaticReconnect"
       ]
     },
     "org.chromium.bluetooth.SocketManagerCallback": {
@@ -479,8 +482,8 @@
     "org.chromium.bluetooth.BluetoothQA": {
       "source": "service/src/iface_bluetooth_qa.rs",
       "methods": [
-        {"method": "RegisterQACallback", "phase": 1, "status": "missing"},
-        {"method": "UnregisterQACallback", "phase": 1, "status": "missing"},
+        {"method": "RegisterQACallback", "phase": 1, "status": "present", "native": "XPC session registration; QA completions use request IDs"},
+        {"method": "UnregisterQACallback", "phase": 1, "status": "present", "native": "XPC session cleanup"},
         {"method": "AddMediaPlayer", "phase": 2, "status": "deferred"},
         {"method": "RfcommSendMsc", "phase": 2, "status": "deferred"},
         {"method": "FetchDiscoverableMode", "phase": 2, "status": "deferred"},
@@ -539,10 +542,13 @@
     "org.chromium.bluetooth.Logging": {
       "source": "service/src/iface_logging.rs",
       "methods": [
-        {"method": "IsDebugEnabled", "phase": 1, "status": "partial", "native": "controllerDiagnostics.capturePath"},
-        {"method": "SetDebugLogging", "phase": 1, "status": "partial", "native": "setHCICapture; log-level policy separate"},
-        {"method": "SetLogLevel", "phase": 1, "status": "missing"},
-        {"method": "GetLogLevel", "phase": 1, "status": "missing"}
+        {"method": "IsDebugEnabled", "phase": 1, "status": "present", "native": "getDebugLogging"},
+        {"method": "SetDebugLogging", "phase": 1, "status": "present", "native": "setDebugLogging; packet metadata logging; capture remains independent"},
+        {"method": "SetLogLevel", "phase": 1, "status": "present", "native": "setLogLevel; standard syslog severity"},
+        {"method": "GetLogLevel", "phase": 1, "status": "present", "native": "getLogLevel"}
+      ],
+      "host_test_examples": [
+        "bluetoothLogLevelControlsDebugAndSeverity"
       ]
     }
   },
