@@ -1,0 +1,375 @@
+import Foundation
+import XPC
+import Bluetooth
+import BluetoothGATT
+import BluetoothHost
+import BluetoothIPC
+
+private enum Received: Sendable {
+    case native(UInt64, IPCRequest)
+    case cancel(UInt64)
+    case legacy(String, String?, Int64, Int64?)
+    case invalid(UInt64)
+    case closed
+}
+
+private final class PeerConnection: @unchecked Sendable {
+    let connection: xpc_connection_t
+    let privileged: Bool
+
+    init(_ connection: xpc_connection_t) {
+        self.connection = connection
+        privileged = xpc_connection_get_euid(connection) == 0
+    }
+
+    func sendLine(_ line: String, done: Bool = false) {
+        let message = xpc_dictionary_create(nil, nil, 0)
+        if !line.isEmpty { xpc_dictionary_set_string(message, "line", line) }
+        if done { xpc_dictionary_set_bool(message, "done", true) }
+        xpc_connection_send_message(connection, message)
+    }
+
+    func send<T: Encodable>(_ payload: T, id: UInt64 = 0, event: Bool = false, failed: Bool = false) {
+        let message = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_uint64(message, "version", BluetoothService.version)
+        xpc_dictionary_set_uint64(message, "request", id)
+        if event { xpc_dictionary_set_bool(message, "event", true) }
+        if failed { xpc_dictionary_set_bool(message, "failed", true) }
+        do {
+            try BluetoothXPC.setPayload(payload, on: message)
+            xpc_connection_send_message(connection, message)
+        } catch {
+            if !failed, !event {
+                send(IPCError(domain: "ipc", code: 1, message: "Response too large"), id: id, failed: true)
+            }
+        }
+    }
+
+    static func decode(_ message: xpc_object_t) -> Received? {
+        if xpc_get_type(message) == XPC_TYPE_ERROR { return .closed }
+        guard xpc_get_type(message) == XPC_TYPE_DICTIONARY else { return nil }
+        if xpc_dictionary_get_value(message, "version") != nil {
+            let id = xpc_dictionary_get_uint64(message, "request")
+            guard xpc_dictionary_get_uint64(message, "version") == BluetoothService.version else { return .invalid(id) }
+            if xpc_dictionary_get_value(message, "cancel") != nil { return .cancel(xpc_dictionary_get_uint64(message, "cancel")) }
+            guard id != 0, let request = try? BluetoothXPC.payload(IPCRequest.self, from: message) else { return .invalid(id) }
+            return .native(id, request)
+        }
+        guard let command = xpc_dictionary_get_string(message, "command") else { return nil }
+        let peer = xpc_dictionary_get_string(message, "address").map { String(cString: $0) }
+        let seconds = xpc_dictionary_get_value(message, "seconds") == nil ? 10 : xpc_dictionary_get_int64(message, "seconds")
+        let passkey = xpc_dictionary_get_value(message, "passkey") == nil ? nil : xpc_dictionary_get_int64(message, "passkey")
+        return .legacy(String(cString: command), peer, seconds, passkey)
+    }
+}
+
+/// One launchd Mach service, with independent resource ownership per XPC connection.
+final class DaemonService: @unchecked Sendable {
+    private let listener: xpc_connection_t
+    private let host: BluetoothHost
+    init(host: BluetoothHost) {
+        self.host = host
+        listener = xpc_connection_create_mach_service(BluetoothService.machService, nil, UInt64(XPC_CONNECTION_MACH_SERVICE_LISTENER))
+    }
+
+    func start() {
+        xpc_connection_set_event_handler(listener) { [host] event in
+            guard xpc_get_type(event) == XPC_TYPE_CONNECTION else { return }
+            let peer = PeerConnection(event)
+            let session = PeerSession(peer: peer, host: host)
+            let (stream, continuation) = AsyncStream.makeStream(of: Received.self, bufferingPolicy: .bufferingOldest(256))
+            xpc_connection_set_event_handler(peer.connection) { message in
+                if let decoded = PeerConnection.decode(message) {
+                    if case .dropped = continuation.yield(decoded) { continuation.finish() }
+                    if case .closed = decoded { continuation.finish() }
+                }
+            }
+            Task {
+                await session.start()
+                for await item in stream { await session.receive(item) }
+                await session.close()
+            }
+            xpc_connection_resume(peer.connection)
+        }
+        xpc_connection_resume(listener)
+    }
+}
+
+private actor PeerSession {
+    private let peer: PeerConnection
+    private let host: BluetoothHost
+    private let owner = UUID()
+    private var requests: [UInt64: Task<Void, Never>] = [:]
+    private var eventTask: Task<Void, Never>?
+    private var legacyTask: Task<Void, Never>?
+    private var legacyScan = false
+    private var closed = false
+    private var serverTransactions: [UUID: CheckedContinuation<Data?, any Error>] = [:]
+    private var pairingTransactions: [UUID: CheckedContinuation<PairingAnswer, Never>] = [:]
+
+    init(peer: PeerConnection, host: BluetoothHost) { self.peer = peer; self.host = host }
+
+    func start() async {
+        let events = await host.register(owner)
+        eventTask = Task { [weak self] in
+            for await event in events { await self?.event(event) }
+        }
+    }
+
+    func receive(_ received: Received) {
+        guard !closed else { return }
+        switch received {
+        case .native(let id, let request):
+            guard requests[id] == nil, requests.count < 128 else {
+                peer.send(IPCError(domain: "ipc", code: 5, message: "Duplicate or excessive request"), id: id, failed: true)
+                return
+            }
+            requests[id] = Task { [weak self] in await self?.perform(id, request) }
+        case .cancel(let id): requests[id]?.cancel()
+        case .legacy(let command, let address, let seconds, let passkey):
+            guard peer.privileged else { peer.sendLine("error: only root may use bluetoothd\n", done: true); return }
+            guard legacyTask == nil else { peer.sendLine("error: operation in progress\n", done: true); return }
+            legacyTask = Task { [weak self] in await self?.legacy(command, address: address, seconds: seconds, passkey: passkey) }
+        case .invalid(let id): peer.send(IPCError(domain: "ipc", code: 2, message: "Invalid request or protocol version"), id: id, failed: true)
+        case .closed: Task { await close() }
+        }
+    }
+
+    private func perform(_ id: UInt64, _ request: IPCRequest) async {
+        defer { requests.removeValue(forKey: id) }
+        do {
+            try Task.checkCancellation()
+            let response = try await execute(request)
+            if !closed { peer.send(response, id: id) }
+        } catch {
+            if !closed { peer.send(Self.error(error), id: id, failed: true) }
+        }
+    }
+
+    private func execute(_ request: IPCRequest) async throws -> IPCResponse {
+        switch request {
+        case .status: return .adapter(await host.status().map(Self.adapter))
+        case .startScan(let services, let duplicates):
+            try await host.startScan(owner: owner, services: try services.map(Self.uuid), duplicates: duplicates)
+        case .stopScan: try await host.stopScan(owner: owner)
+        case .connect(let peer): return .link(Self.link(try await host.connect(owner: owner, peer: try BluetoothPeer(peer))))
+        case .disconnect(let id): try await host.disconnect(owner: owner, connection: id)
+        case .pair(let peer, let passkey, let authenticated, let systemHID):
+            try requirePrivilege()
+            if let passkey, passkey >= 1_000_000 { throw BluetoothHostError.invalidParameter }
+            let options = PairingOptions(io: .keyboardDisplay, authenticated: authenticated) { [weak self] prompt in
+                if case .enterPasskey = prompt, let passkey { return .passkey(passkey) }
+                return await self?.pairingPrompt(prompt) ?? .reject
+            }
+            return .link(Self.link(try await host.pair(owner: owner, peer: try BluetoothPeer(peer), options: options, systemHID: systemHID)))
+        case .removeBond(let peer): try requirePrivilege(); try await host.removeBond(try BluetoothPeer(peer))
+        case .listBonds: try requirePrivilege(); return .peers(await host.bondedPeers().map(\.description))
+        case .exchangeMTU(let id): return .mtu(try await gatt(id).bearer.exchangeMTU())
+        case .readRSSI(let id): return .rssi(try await host.adapter.readRSSI(host.link(owner: owner, connection: id)))
+        case .discoverServices(let id, let primary, let uuid):
+            let client = try await gatt(id)
+            let services = if let uuid { try await client.services(uuid: Self.uuid(uuid), primary: primary) } else { try await client.services(primary: primary) }
+            return .services(services.map(Self.service))
+        case .discoverIncludedServices(let id, let service): return .services(try await gatt(id).includedServices(in: Self.service(service)).map(Self.service))
+        case .discoverCharacteristics(let id, let service):
+            let result = try await gatt(id).characteristics(in: Self.service(service))
+            return .characteristics(result.map { IPCCharacteristic(uuid: $0.uuid.rawValue, declarationHandle: $0.declarationHandle, valueHandle: $0.valueHandle, endHandle: $0.endHandle, properties: $0.properties) })
+        case .discoverDescriptors(let id, let characteristic):
+            let value = RemoteGATTCharacteristic(uuid: try Self.uuid(characteristic.uuid), declarationHandle: characteristic.declarationHandle, valueHandle: characteristic.valueHandle, endHandle: characteristic.endHandle, properties: characteristic.properties)
+            return .descriptors(try await gatt(id).descriptors(in: value).map { IPCDescriptor(uuid: $0.uuid.rawValue, handle: $0.handle) })
+        case .read(let id, let handle, let offset): return .data(try await gatt(id).read(handle: handle, offset: offset))
+        case .readByType(let id, let uuid, let start, let end): return .values(try await gatt(id).readByType(uuid: Self.uuid(uuid), start: start, end: end).map { IPCValue(handle: $0.handle, value: $0.value) })
+        case .readMultiple(let id, let handles, let variableLength): return .data(try await gatt(id).readMultiple(handles: handles, variableLength: variableLength))
+        case .write(let id, let handle, let value, let offset, let withResponse): try await gatt(id).write(handle: handle, value: value, withResponse: withResponse, offset: offset)
+        case .reliableWrite(let id, let writes): try await gatt(id).reliableWrite(writes.map { RemoteGATTWrite(handle: $0.handle, offset: $0.offset, value: $0.value) })
+        case .signedWrite(let id, let handle, let value): try await gatt(id).signedWrite(handle: handle, value: value)
+        case .subscribe(let id, let descriptor, let notifications, let indications): try await gatt(id).subscribe(descriptor: descriptor, notifications: notifications, indications: indications)
+        case .publish(let service, let dynamic):
+            let handler: GATTServerHandler?
+            if dynamic {
+                handler = { @Sendable [weak self] request in
+                    guard let self else { throw ATTError.unlikelyError }
+                    return try await self.serverRequest(request)
+                }
+            } else { handler = nil }
+            let registration = try await host.publish(owner: owner, service: Self.definition(service), handler: handler)
+            return .registration(IPCRegistration(handle: registration.handle, endHandle: registration.endHandle, characteristics: registration.characteristics, descriptors: registration.descriptors, includedServices: registration.includedServices))
+        case .unpublish(let handle): try await host.unpublish(owner: owner, handle: handle)
+        case .advertise(let data, let scanResponse, let connectable): try await host.advertise(owner: owner, data: data, scanResponse: scanResponse, connectable: connectable)
+        case .stopAdvertising: try await host.stopAdvertising(owner: owner)
+        case .notify(let connection, let handle, let value, let confirm): try await host.notify(owner: owner, handle: handle, value: value, connection: connection, confirm: confirm)
+        case .respond(let transaction, let status, let value):
+            guard let continuation = serverTransactions.removeValue(forKey: transaction) else { throw BluetoothHostError.invalidHandle }
+            if status == 0 { continuation.resume(returning: value) }
+            else { continuation.resume(throwing: ATTError(rawValue: status)) }
+        case .listenLEChannel(let psm, let secure): try await host.listenChannel(owner: owner, psm: psm, secure: secure)
+        case .unlistenLEChannel(let psm): try await host.unlistenChannel(owner: owner, psm: psm)
+        case .openLEChannel(let connection, let psm, let secure): return .channel(try await host.openChannel(owner: owner, connection: connection, psm: psm, secure: secure))
+        case .sendLEChannel(let channel, let data): try await host.sendChannel(owner: owner, identifier: channel, data: data)
+        case .receiveLEChannel(let channel): return .data(try await host.receiveChannel(owner: owner, identifier: channel))
+        case .closeLEChannel(let channel): try await host.closeChannel(owner: owner, identifier: channel)
+        case .createAdvertisingSet(let parameters, let data, let scanResponse): return .advertisingSet(try await host.createAdvertisingSet(owner: owner, parameters: Self.advertising(parameters), data: data, scanResponse: scanResponse))
+        case .setAdvertisingData(let handle, let data, let scanResponse): try await host.setAdvertisingData(owner: owner, handle: handle, data: data, scanResponse: scanResponse)
+        case .updateAdvertisingParameters(let handle, let parameters): try await host.updateAdvertisingParameters(owner: owner, handle: handle, parameters: Self.advertising(parameters))
+        case .enableAdvertisingSet(let handle, let enabled, let duration, let maximumEvents): try await host.enableAdvertisingSet(owner: owner, handle: handle, enabled: enabled, duration: duration, maximumEvents: maximumEvents)
+        case .configurePeriodicAdvertising(let handle, let intervalMin, let intervalMax, let includePower, let data): try await host.configurePeriodicAdvertising(owner: owner, handle: handle, parameters: .init(intervalMin: intervalMin, intervalMax: intervalMax, includeTransmitPower: includePower), data: data)
+        case .enablePeriodicAdvertising(let handle, let enabled): try await host.enablePeriodicAdvertising(owner: owner, handle: handle, enabled: enabled)
+        case .removeAdvertisingSet(let handle): try await host.removeAdvertisingSet(owner: owner, handle: handle)
+        case .configurePrivacy(let enabled): try requirePrivilege(); try await host.configurePrivacy(enabled: enabled)
+        case .updateConnection(let connection, let intervalMin, let intervalMax, let latency, let timeout): try await host.adapter.updateConnection(host.link(owner: owner, connection: connection), intervalMin: intervalMin, intervalMax: intervalMax, latency: latency, timeout: timeout)
+        case .readPHY(let connection):
+            let phy = try await host.adapter.readPHY(host.link(owner: owner, connection: connection))
+            return .phy(tx: phy[0], rx: phy[1])
+        case .setPHY(let connection, let tx, let rx, let options): try await host.adapter.setPHY(host.link(owner: owner, connection: connection), tx: tx, rx: rx, options: options)
+        case .setDataLength(let connection, let octets, let time): try await host.adapter.setDataLength(host.link(owner: owner, connection: connection), octets: octets, time: time)
+        case .openEnhancedBearers(let connection, let count): return .enhancedBearers(try await host.openEnhancedBearers(owner: owner, connection: connection, count: count))
+        case .pairingAnswer(let transaction, let accepted, let passkey):
+            guard let continuation = pairingTransactions.removeValue(forKey: transaction) else { throw BluetoothHostError.invalidHandle }
+            if accepted, let passkey, passkey < 1_000_000 { continuation.resume(returning: .passkey(passkey)) }
+            else { continuation.resume(returning: accepted ? .accept : .reject) }
+        }
+        return .success
+    }
+
+    private func gatt(_ id: UUID) async throws -> HostGATTClient { try await host.client(owner: owner, connection: id) }
+    private func requirePrivilege() throws { guard peer.privileged else { throw BluetoothHostError.unauthorized } }
+
+    private func serverRequest(_ request: GATTServerRequest) async throws -> Data? {
+        guard !closed, serverTransactions.count < 64 else { throw ATTError.insufficientResources }
+        let id = UUID()
+        let event: IPCEvent
+        switch request {
+        case .read(let peer, let handle, let offset, let maximum): event = .serverRead(transaction: id, peer: peer.description, handle: handle, offset: offset, maximumLength: maximum)
+        case .write(let peer, let writes, let prepared): event = .serverWrite(transaction: id, peer: peer.description, writes: writes.map { IPCValue(handle: $0.handle, value: $0.value) }, prepared: prepared)
+        case .subscription(let address, let handle, let configuration):
+            peer.send(IPCEvent.subscription(peer: address.description, handle: handle, configuration: configuration), event: true)
+            return nil
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            serverTransactions[id] = continuation
+            peer.send(event, event: true)
+            Task { [weak self] in try? await Task.sleep(for: .seconds(20)); await self?.expireServer(id) }
+        }
+    }
+
+    private func expireServer(_ id: UUID) { serverTransactions.removeValue(forKey: id)?.resume(throwing: ATTError.unlikelyError) }
+
+    private func pairingPrompt(_ prompt: PairingPrompt) async -> PairingAnswer {
+        guard !closed, pairingTransactions.count < 8 else { return .reject }
+        let id = UUID()
+        let event: IPCEvent
+        switch prompt {
+        case .authorize(let peer): event = .pairingPrompt(transaction: id, peer: peer.description, kind: "authorize", number: nil)
+        case .showPasskey(let peer, let number): event = .pairingPrompt(transaction: id, peer: peer.description, kind: "display", number: number)
+        case .enterPasskey(let peer): event = .pairingPrompt(transaction: id, peer: peer.description, kind: "input", number: nil)
+        case .confirmNumber(let peer, let number): event = .pairingPrompt(transaction: id, peer: peer.description, kind: "confirm", number: number)
+        }
+        return await withCheckedContinuation { continuation in
+            pairingTransactions[id] = continuation
+            peer.send(event, event: true)
+            Task { [weak self] in try? await Task.sleep(for: .seconds(25)); await self?.expirePairing(id) }
+        }
+    }
+
+    private func expirePairing(_ id: UUID) { pairingTransactions.removeValue(forKey: id)?.resume(returning: .reject) }
+
+    private func event(_ event: BluetoothHostEvent) {
+        switch event {
+        case .adapter(let adapter): peer.send(IPCEvent.adapter(adapter.map(Self.adapter)), event: true)
+        case .advertisement(let advertisement):
+            if legacyScan {
+                let rssi = advertisement.rssi.map(String.init) ?? "127"
+                let hid = advertisement.serviceUUIDs.contains { $0.bit128 == BluetoothUUID.bit16(0x1812).bit128 } ? "HID " : ""
+                peer.sendLine("\(advertisement.peer) \(rssi) dBm \(hid)\(advertisement.localName ?? "")\n")
+            }
+            peer.send(IPCEvent.advertisement(peer: advertisement.peer.description, data: advertisement.data, rssi: advertisement.rssi, name: advertisement.localName, eventType: advertisement.eventType, sid: advertisement.sid), event: true)
+        case .connected(let link): peer.send(IPCEvent.connected(Self.link(link)), event: true)
+        case .disconnected(let id, let reason): peer.send(IPCEvent.disconnected(connection: id, reason: reason), event: true)
+        case .security(let id, let value): peer.send(IPCEvent.security(connection: id, encrypted: value.encrypted, authenticated: value.authenticated, secureConnections: value.secureConnections, keySize: value.keySize), event: true)
+        case .value(let id, let value): peer.send(IPCEvent.value(connection: id, handle: value.handle, data: value.value, indication: value.indication), event: true)
+        case .incomingChannel(let connection, let channel, let psm): peer.send(IPCEvent.incomingChannel(connection: connection, channel: channel, psm: psm), event: true)
+        }
+    }
+
+    private func legacy(_ command: String, address: String?, seconds: Int64, passkey: Int64?) async {
+        defer { legacyTask = nil; legacyScan = false; peer.sendLine("", done: true) }
+        do {
+            switch command {
+            case "status":
+                if let info = await host.status() { peer.sendLine("controller \(info.address), ready\n") }
+                else { peer.sendLine("error: no controller\n") }
+            case "scan":
+                guard (1...120).contains(seconds) else { throw BluetoothHostError.invalidParameter }
+                legacyScan = true
+                try await host.startScan(owner: owner)
+                do { try await Task.sleep(for: .seconds(seconds)) }
+                catch { try? await host.stopScan(owner: owner); throw error }
+                try await host.stopScan(owner: owner)
+                peer.sendLine("scan done, \(seconds) seconds\n")
+            case "list": for bond in await host.bondedPeers() { peer.sendLine("\(bond)\n") }
+            case "remove":
+                guard let address else { throw BluetoothHostError.invalidParameter }
+                try await host.removeBond(BluetoothPeer(address))
+                peer.sendLine("removed \(address)\n")
+            case "pair":
+                guard let address, passkey.map({ (0..<1_000_000).contains($0) }) ?? true else { throw BluetoothHostError.invalidParameter }
+                let connection = peer
+                let options = PairingOptions(io: .displayOnly, authenticated: true, fixedPasskey: passkey.map(UInt32.init)) { prompt in
+                    switch prompt {
+                    case .authorize: return .accept
+                    case .showPasskey(_, let number): connection.sendLine(String(format: "passkey %06u: type it on the keyboard, then Enter\n", number)); return .accept
+                    case .enterPasskey: if let passkey { return .passkey(UInt32(passkey)) }; return .reject
+                    case .confirmNumber(_, let number): return passkey == Int64(number) ? .accept : .reject
+                    }
+                }
+                _ = try await host.pair(owner: owner, peer: BluetoothPeer(address), options: options, systemHID: true)
+                peer.sendLine("paired \(address)\n")
+            default: throw BluetoothHostError.unsupported
+            }
+        } catch { peer.sendLine("error: \(Self.error(error).message)\n") }
+    }
+
+    func close() async {
+        guard !closed else { return }
+        closed = true
+        for request in requests.values { request.cancel() }
+        requests.removeAll()
+        legacyTask?.cancel()
+        legacyTask = nil
+        eventTask?.cancel()
+        eventTask = nil
+        for continuation in serverTransactions.values { continuation.resume(throwing: ATTError.unlikelyError) }
+        serverTransactions.removeAll()
+        for continuation in pairingTransactions.values { continuation.resume(returning: .reject) }
+        pairingTransactions.removeAll()
+        await host.unregister(owner)
+    }
+
+    private static func advertising(_ value: IPCAdvertisingParameters) -> LEAdvertisingParameters {
+        .init(connectable: value.connectable, scannable: value.scannable, legacy: value.legacy, intervalMin: value.intervalMin, intervalMax: value.intervalMax, primaryPHY: value.primaryPHY, secondaryPHY: value.secondaryPHY, sid: value.sid, includeTransmitPower: value.includeTransmitPower)
+    }
+    private static func uuid(_ string: String) throws -> BluetoothUUID {
+        guard let value = BluetoothUUID(rawValue: string) else { throw BluetoothHostError.invalidParameter }
+        return value
+    }
+    private static func adapter(_ value: LEControllerInfo) -> IPCAdapter {
+        IPCAdapter(identifier: value.transport.identifier, address: value.address.description, vendor: value.transport.vendor, product: value.transport.product, features: value.features)
+    }
+    private static func link(_ value: LELink) -> IPCLink { IPCLink(identifier: value.identifier, peer: value.peer.description, central: value.central) }
+    private static func service(_ value: RemoteGATTService) -> IPCService { IPCService(uuid: value.uuid.rawValue, handle: value.handle, endHandle: value.endHandle, primary: value.primary) }
+    private static func service(_ value: IPCService) throws -> RemoteGATTService { RemoteGATTService(uuid: try uuid(value.uuid), handle: value.handle, endHandle: value.endHandle, primary: value.primary) }
+    private static func definition(_ value: IPCServiceDefinition) throws -> GATTServiceDefinition {
+        try GATTServiceDefinition(uuid: uuid(value.uuid), primary: value.primary, characteristics: value.characteristics.map { characteristic in
+            try GATTCharacteristicDefinition(uuid: uuid(characteristic.uuid), properties: characteristic.properties, permissions: characteristic.permissions, value: characteristic.value,
+                descriptors: characteristic.descriptors.map { try GATTDescriptorDefinition(uuid: uuid($0.uuid), permissions: $0.permissions, value: $0.value) })
+        }, includedServices: value.includedServices)
+    }
+    private static func error(_ error: any Error) -> IPCError {
+        if let error = error as? IPCError { return error }
+        if let error = error as? ATTErrorResponse { return IPCError(domain: "att", code: Int(error.error.rawValue), message: error.error.description) }
+        if let error = error as? ATTError { return IPCError(domain: "att", code: Int(error.rawValue), message: error.description) }
+        if let error = error as? SMPFailure { return IPCError(domain: "smp", code: Int(error.reason), message: "Pairing failed") }
+        if case BluetoothHostError.controllerStatus(let status) = error { return IPCError(domain: "hci", code: Int(status), message: "Controller status \(status)") }
+        return IPCError(domain: "host", code: 1, message: String(describing: error))
+    }
+}
