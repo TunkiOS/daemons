@@ -1,0 +1,439 @@
+import Foundation
+import BluetoothHCI
+
+/// Failures reported by the local Bluetooth host.
+public enum BluetoothHostError: Error, Equatable, Sendable {
+    case unavailable
+    case disconnected
+    case invalidPacket
+    case invalidParameter
+    case controllerStatus(UInt8)
+    case controllerReset
+    case queueOverflow
+    case timedOut
+    case busy
+    case unsupported
+    case unauthorized
+    case invalidHandle
+    case insufficientResources
+}
+
+/// A framed packet crossing the host/controller boundary.
+public enum HCIPacket: Equatable, Sendable {
+    case command(Data)
+    case acl(Data)
+    case event(Data)
+    case gone
+    case overflow
+
+    /// Decode one H4 packet received from the controller transport.
+    public init(h4: Data) throws {
+        guard let type = h4.first else { throw BluetoothHostError.invalidPacket }
+        let body = Data(h4.dropFirst())
+        switch type {
+        case 0x00 where body.isEmpty: self = .gone
+        case 0xff where body.isEmpty: self = .overflow
+        case 0x01: self = .command(body)
+        case 0x02: self = .acl(body)
+        case 0x04: self = .event(body)
+        default: throw BluetoothHostError.invalidPacket
+        }
+    }
+
+    /// Encode one H4 packet including its packet indicator.
+    public var h4: Data {
+        switch self {
+        case .command(let body): Data([0x01]) + body
+        case .acl(let body): Data([0x02]) + body
+        case .event(let body): Data([0x04]) + body
+        case .gone: Data([0x00])
+        case .overflow: Data([0xff])
+        }
+    }
+}
+
+/// Properties exported by a controller's transport before HCI initialization.
+public struct HCITransportInfo: Equatable, Sendable {
+    public let identifier: UInt64
+    public let vendor: UInt16
+    public let product: UInt16
+    public let release: UInt16
+
+    public init(identifier: UInt64, vendor: UInt16, product: UInt16, release: UInt16) {
+        self.identifier = identifier
+        self.vendor = vendor
+        self.product = product
+        self.release = release
+    }
+}
+
+/// Exclusive packet transport. Reads and writes may be active concurrently.
+public protocol HCITransport: Sendable {
+    func open() async throws -> HCITransportInfo
+    func receive() async throws -> HCIPacket
+    func send(_ packet: HCIPacket) async throws
+    func close() async
+}
+
+/// An HCI event with its validated parameter bytes.
+public struct HCIEvent: Equatable, Sendable {
+    public let code: UInt8
+    public let parameters: Data
+
+    public init(data: Data) throws {
+        guard data.count >= 2, Int(data[1]) == data.count - 2 else {
+            throw BluetoothHostError.invalidPacket
+        }
+        code = data[0]
+        parameters = Data(data.dropFirst(2))
+    }
+}
+
+/// An ACL packet with its connection handle, packet boundary and data.
+public struct ACLPacket: Equatable, Sendable {
+    public let handle: UInt16
+    public let boundary: UInt8
+    public let payload: Data
+
+    public init(handle: UInt16, boundary: UInt8, payload: Data) throws {
+        guard handle <= 0x0eff, boundary <= 3, payload.count <= Int(UInt16.max) else {
+            throw BluetoothHostError.invalidParameter
+        }
+        self.handle = handle
+        self.boundary = boundary
+        self.payload = payload
+    }
+
+    public init(data: Data) throws {
+        guard data.count >= 4, Int(data.uint16(at: 2)) == data.count - 4 else {
+            throw BluetoothHostError.invalidPacket
+        }
+        let header = data.uint16(at: 0)
+        guard header & 0xc000 == 0 else { throw BluetoothHostError.invalidPacket }
+        try self.init(handle: header & 0x0fff, boundary: UInt8((header >> 12) & 3), payload: Data(data.dropFirst(4)))
+    }
+
+    public var data: Data {
+        Data(littleEndian: handle | (UInt16(boundary) << 12))
+            + Data(littleEndian: UInt16(payload.count)) + payload
+    }
+}
+
+extension Data {
+    init(littleEndian value: UInt16) {
+        self.init([UInt8(truncatingIfNeeded: value), UInt8(truncatingIfNeeded: value >> 8)])
+    }
+
+    init(littleEndian value: UInt32) {
+        self.init((0..<4).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+    }
+
+    init(littleEndian value: UInt64) {
+        self.init((0..<8).map { UInt8(truncatingIfNeeded: value >> ($0 * 8)) })
+    }
+
+    // Callers validate the complete containing packet before accessing fields.
+    func uint16(at offset: Int) -> UInt16 {
+        UInt16(self[startIndex + offset]) | (UInt16(self[startIndex + offset + 1]) << 8)
+    }
+
+    func uint32(at offset: Int) -> UInt32 {
+        UInt32(uint16(at: offset)) | (UInt32(uint16(at: offset + 2)) << 16)
+    }
+}
+
+/// Events delivered by the HCI scheduler to the host protocols.
+public enum HCIControllerEvent: Sendable {
+    case event(HCIEvent)
+    case acl(ACLPacket)
+    case reset(BluetoothHostError)
+}
+
+/// Serializes commands, matches their status/completion, and owns ACL credits.
+public actor HCIController {
+    private struct CommandRequest {
+        let id: UUID
+        let opcode: UInt16
+        let parameters: Data
+        let continuation: CheckedContinuation<Data, any Error>
+        let timeout: Duration
+    }
+
+    private struct ACLRequest {
+        let id: UUID
+        var packets: [ACLPacket]
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private let transport: any HCITransport
+    private var receiveTask: Task<Void, Never>?
+    private var timeoutTask: Task<Void, Never>?
+    private var commands: [CommandRequest] = []
+    private var pending: CommandRequest?
+    private var commandCredits = 1
+    private var aclRequests: [ACLRequest] = []
+    private var outstanding: [UInt16: Int] = [:]
+    private var aclSending = false
+    private var aclCapacity = 0
+    private var aclCredits = 0
+    private var aclLength = 0
+    private var listeners: [UUID: AsyncStream<HCIControllerEvent>.Continuation] = [:]
+    private var running = false
+    private var epoch = UUID()
+
+    public init(transport: any HCITransport) { self.transport = transport }
+
+    /// Subscribe before opening the controller to observe all link events.
+    public func events() -> AsyncStream<HCIControllerEvent> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream.makeStream(of: HCIControllerEvent.self, bufferingPolicy: .bufferingOldest(512))
+        listeners[id] = continuation
+        continuation.onTermination = { [weak self] _ in Task { await self?.removeListener(id) } }
+        return stream
+    }
+
+    private func removeListener(_ id: UUID) { listeners.removeValue(forKey: id) }
+
+    private func emit(_ event: HCIControllerEvent) {
+        for (id, listener) in listeners {
+            if case .dropped = listener.yield(event) {
+                listener.finish()
+                listeners.removeValue(forKey: id)
+            }
+        }
+    }
+
+    /// Open the transport and start its receive pump.
+    public func open() async throws -> HCITransportInfo {
+        guard !running else { throw BluetoothHostError.busy }
+        let info = try await transport.open()
+        running = true
+        commandCredits = 1
+        let generation = UUID()
+        epoch = generation
+        receiveTask = Task { [weak self, transport] in
+            do {
+                while !Task.isCancelled {
+                    let packet = try await transport.receive()
+                    await self?.receive(packet, generation: generation)
+                }
+            } catch {
+                await self?.transportFailed(generation: generation)
+            }
+        }
+        return info
+    }
+
+    /// Close and invalidate every pending controller operation.
+    public func close() async { await invalidate(.disconnected) }
+
+    /// Send a typed PureSwift HCI command.
+    public func command<C: HCICommand>(_ command: C, timeout: Duration = .seconds(5)) async throws -> Data {
+        try await self.command(opcode: command.opcode, timeout: timeout)
+    }
+
+    /// Send a command and return its status-free return parameters.
+    public func command(opcode: UInt16, parameters: Data = Data(), timeout: Duration = .seconds(5)) async throws -> Data {
+        guard running else { throw BluetoothHostError.unavailable }
+        guard parameters.count <= 255, timeout > .zero else { throw BluetoothHostError.invalidParameter }
+        guard commands.count < 128 else { throw BluetoothHostError.insufficientResources }
+        let id = UUID()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
+                commands.append(CommandRequest(id: id, opcode: opcode, parameters: parameters, continuation: continuation, timeout: timeout))
+                dispatchCommand()
+            }
+        } onCancel: {
+            Task { await self.cancelCommand(id) }
+        }
+    }
+
+    private func dispatchCommand() {
+        guard running, pending == nil, commandCredits > 0, !commands.isEmpty else { return }
+        let request = commands.removeFirst()
+        pending = request
+        commandCredits -= 1
+        let generation = epoch
+        let packet = HCIPacket.command(Data(littleEndian: request.opcode) + Data([UInt8(request.parameters.count)]) + request.parameters)
+        timeoutTask = Task { [weak self] in
+            do { try await Task.sleep(for: request.timeout) } catch { return }
+            await self?.commandExpired(request.id, generation: generation)
+        }
+        Task { [weak self, transport] in
+            do { try await transport.send(packet) }
+            catch { await self?.transportFailed(generation: generation) }
+        }
+    }
+
+    private func cancelCommand(_ id: UUID) async {
+        if pending?.id == id {
+            // An on-wire command cannot be removed safely. Reset the epoch so
+            // a delayed completion cannot satisfy a later command.
+            await invalidate(.controllerReset)
+        } else if let index = commands.firstIndex(where: { $0.id == id }) {
+            commands.remove(at: index).continuation.resume(throwing: CancellationError())
+        }
+    }
+
+    private func commandExpired(_ id: UUID, generation: UUID) async {
+        guard generation == epoch, pending?.id == id else { return }
+        await invalidate(.timedOut)
+    }
+
+    private func completeCommand(opcode: UInt16, status: UInt8, parameters: Data) {
+        guard let request = pending, request.opcode == opcode else { return }
+        pending = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        if status == 0 { request.continuation.resume(returning: parameters) }
+        else { request.continuation.resume(throwing: BluetoothHostError.controllerStatus(status)) }
+        dispatchCommand()
+    }
+
+    /// Configure ACL fragmentation and controller packet credits after buffer discovery.
+    public func configureACL(length: Int, count: Int) throws {
+        guard running, (4...4091).contains(length), count > 0, count <= Int(UInt16.max), outstanding.isEmpty else {
+            throw BluetoothHostError.invalidParameter
+        }
+        aclLength = length
+        aclCapacity = count
+        aclCredits = count
+    }
+
+    /// Queue a complete L2CAP SDU for transmission on an established ACL link.
+    public func sendL2CAP(handle: UInt16, channel: UInt16, payload: Data) async throws {
+        guard running, aclLength > 0 else { throw BluetoothHostError.unavailable }
+        guard payload.count <= Int(UInt16.max), channel != 0 else { throw BluetoothHostError.invalidParameter }
+        guard aclRequests.count < 256 else { throw BluetoothHostError.insufficientResources }
+        let frame = Data(littleEndian: UInt16(payload.count)) + Data(littleEndian: channel) + payload
+        var packets: [ACLPacket] = []
+        for index in stride(from: 0, to: frame.count, by: aclLength) {
+            let chunk = Data(frame[index..<min(index + aclLength, frame.count)])
+            packets.append(try ACLPacket(handle: handle, boundary: index == 0 ? 0 : 1, payload: chunk))
+        }
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+                if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
+                aclRequests.append(ACLRequest(id: id, packets: packets, continuation: continuation))
+                dispatchACL()
+            }
+        } onCancel: {
+            Task { await self.cancelACL(id) }
+        }
+    }
+
+    private func cancelACL(_ id: UUID) async {
+        if let index = aclRequests.firstIndex(where: { $0.id == id }) {
+            // Cancellation after a fragment was sent must not truncate the SDU.
+            if index == 0 { await invalidate(.controllerReset) }
+            else { aclRequests.remove(at: index).continuation.resume(throwing: CancellationError()) }
+        }
+    }
+
+    private func dispatchACL() {
+        guard running, !aclSending, aclCredits > 0, let first = aclRequests.first, let packet = first.packets.first else { return }
+        aclSending = true
+        aclCredits -= 1
+        outstanding[packet.handle, default: 0] += 1
+        let generation = epoch
+        Task { [weak self, transport] in
+            do {
+                try await transport.send(.acl(packet.data))
+                await self?.aclSent(first.id, generation: generation)
+            } catch { await self?.transportFailed(generation: generation) }
+        }
+    }
+
+    private func aclSent(_ id: UUID, generation: UUID) {
+        guard epoch == generation else { return }
+        aclSending = false
+        if aclRequests.first?.id == id {
+            aclRequests[0].packets.removeFirst()
+            if aclRequests[0].packets.isEmpty { aclRequests.removeFirst().continuation.resume() }
+        }
+        dispatchACL()
+    }
+
+    private func releaseACL(handle: UInt16, count: Int) {
+        let released = min(count, outstanding[handle, default: 0])
+        outstanding[handle, default: 0] -= released
+        if outstanding[handle] == 0 { outstanding.removeValue(forKey: handle) }
+        aclCredits = min(aclCapacity, aclCredits + released)
+        dispatchACL()
+    }
+
+    /// Discard traffic for a disconnected link and release its ACL credits.
+    public func disconnected(handle: UInt16) {
+        let failed = aclRequests.filter { $0.packets.first?.handle == handle }
+        aclRequests.removeAll { $0.packets.first?.handle == handle }
+        failed.forEach { $0.continuation.resume(throwing: BluetoothHostError.disconnected) }
+        releaseACL(handle: handle, count: outstanding[handle, default: 0])
+    }
+
+    private func receive(_ packet: HCIPacket, generation: UUID) async {
+        guard running, epoch == generation else { return }
+        do {
+            switch packet {
+            case .gone: await invalidate(.disconnected)
+            case .overflow: await invalidate(.queueOverflow)
+            case .command: throw BluetoothHostError.invalidPacket
+            case .acl(let bytes): emit(.acl(try ACLPacket(data: bytes)))
+            case .event(let bytes):
+                let event = try HCIEvent(data: bytes)
+                let data = event.parameters
+                switch event.code {
+                case 0x0e:
+                    guard data.count >= 3, let complete = HCICommandComplete(data: Data(data.prefix(3))) else { throw BluetoothHostError.invalidPacket }
+                    commandCredits = Int(complete.numberOfCommandPackets)
+                    if complete.opcode == 0 { dispatchCommand(); return }
+                    guard data.count >= 4 else { throw BluetoothHostError.invalidPacket }
+                    completeCommand(opcode: complete.opcode, status: data[3], parameters: Data(data.dropFirst(4)))
+                    dispatchCommand()
+                case 0x0f:
+                    guard data.count == 4 else { throw BluetoothHostError.invalidPacket }
+                    commandCredits = Int(data[1])
+                    completeCommand(opcode: data.uint16(at: 2), status: data[0], parameters: Data())
+                    dispatchCommand()
+                case 0x13:
+                    guard let count = data.first, data.count == 1 + Int(count) * 4 else { throw BluetoothHostError.invalidPacket }
+                    for index in 0..<Int(count) {
+                        let offset = 1 + index * 4
+                        releaseACL(handle: data.uint16(at: offset) & 0x0fff, count: Int(data.uint16(at: offset + 2)))
+                    }
+                case 0x10, 0x1a: await invalidate(.controllerReset)
+                default: emit(.event(event))
+                }
+            }
+        } catch { await invalidate(.invalidPacket) }
+    }
+
+    private func transportFailed(generation: UUID) async {
+        guard epoch == generation, running else { return }
+        await invalidate(.disconnected)
+    }
+
+    private func invalidate(_ error: BluetoothHostError) async {
+        guard running else { return }
+        running = false
+        epoch = UUID()
+        receiveTask?.cancel()
+        receiveTask = nil
+        timeoutTask?.cancel()
+        timeoutTask = nil
+        pending?.continuation.resume(throwing: error)
+        pending = nil
+        commands.forEach { $0.continuation.resume(throwing: error) }
+        commands.removeAll()
+        aclRequests.forEach { $0.continuation.resume(throwing: error) }
+        aclRequests.removeAll()
+        outstanding.removeAll()
+        aclLength = 0
+        aclCapacity = 0
+        aclCredits = 0
+        aclSending = false
+        emit(.reset(error))
+        await transport.close()
+    }
+}
