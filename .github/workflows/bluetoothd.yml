@@ -1,0 +1,35 @@
+name: Bluetooth daemon
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: SwiftPM tests and CMake installation
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: |
+          swift --version
+          cmake --version
+      - name: Build and test
+        run: swift test --package-path bluetoothd --force-resolved-versions -j 4
+      - name: Configure and build with CMake
+        run: |
+          cmake -S . -B build -DBLUETOOTHD_PURE_DARWIN=ON \
+            -DBLUETOOTHD_SWIFT_SCRATCH="$PWD/bluetoothd/.build" \
+            '-DBLUETOOTHD_SWIFT_FLAGS=--force-resolved-versions;-j;4'
+          cmake --build build
+      - name: Verify staged installation
+        run: |
+          cmake --install build --prefix "$RUNNER_TEMP/bluetooth-root"
+          test -x "$RUNNER_TEMP/bluetooth-root/usr/sbin/bluetoothd"
+          test -x "$RUNNER_TEMP/bluetooth-root/usr/bin/btutil"
+          plutil -lint "$RUNNER_TEMP/bluetooth-root/System/Library/LaunchDaemons/org.puredarwin.bluetoothd.plist"
