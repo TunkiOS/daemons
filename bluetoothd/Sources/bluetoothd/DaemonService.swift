@@ -334,6 +334,9 @@ private actor PeerSession {
         case .readByType(let id, let uuid, let start, let end): return .values(try await gatt(id).readByType(uuid: Self.uuid(uuid), start: start, end: end).map { IPCValue(handle: $0.handle, value: $0.value) })
         case .readMultiple(let id, let handles, let variableLength): return .data(try await gatt(id).readMultiple(handles: handles, variableLength: variableLength))
         case .write(let id, let handle, let value, let offset, let withResponse): try await host.write(owner: owner, connection: id, handle: handle, value: value, offset: offset, withResponse: withResponse)
+        case .beginReliableWrite(let id): try await host.beginReliableWrite(owner: owner, connection: id)
+        case .prepareReliableWrite(let id, let write): try await host.prepareReliableWrite(owner: owner, connection: id, write: .init(handle: write.handle, offset: write.offset, value: write.value))
+        case .endReliableWrite(let id, let execute): try await host.endReliableWrite(owner: owner, connection: id, execute: execute)
         case .reliableWrite(let id, let writes): try await gatt(id).reliableWrite(writes.map { RemoteGATTWrite(handle: $0.handle, offset: $0.offset, value: $0.value) })
         case .signedWrite(let id, let handle, let value): try await gatt(id).signedWrite(handle: handle, value: value)
         case .subscribe(let id, let descriptor, let notifications, let indications): try await host.subscribe(owner: owner, connection: id, descriptor: descriptor, notifications: notifications, indications: indications)
@@ -359,6 +362,8 @@ private actor PeerSession {
         case .listenLEChannel(let psm, let secure): try await host.listenChannel(owner: owner, psm: psm, secure: secure)
         case .publishLEChannel(let secure): return .psm(try await host.publishChannel(owner: owner, secure: secure))
         case .unlistenLEChannel(let psm): try await host.unlistenChannel(owner: owner, psm: psm)
+        case .setLEChannelAcceptance(let psm, let manual): try await host.setChannelAcceptance(owner: owner, psm: psm, manual: manual)
+        case .answerLEChannel(let channel, let accepted): try await host.answerChannel(owner: owner, channel: channel, accepted: accepted)
         case .openLEChannel(let connection, let psm, let secure): return .channel(try await host.openChannel(owner: owner, connection: connection, psm: psm, secure: secure))
         case .leChannelInfo(let channel):
             let info = try await host.channelInfo(owner: owner, identifier: channel)
@@ -375,6 +380,7 @@ private actor PeerSession {
         case .removeAdvertisingSet(let handle): try await host.removeAdvertisingSet(owner: owner, handle: handle)
         case .advertisingAddress(let handle): return .advertisingAddress(try await host.advertisingAddress(owner: owner, handle: handle)?.description)
         case .configurePrivacy(let enabled): try requirePrivilege(); try await host.configurePrivacy(enabled: enabled)
+        case .scanSuspendMode: return .scanSuspended(await host.scanSuspended())
         case .suspend: try requirePrivilege(); try await host.suspend()
         case .resume: try requirePrivilege(); try await host.resume()
         case .monitorBattery(let id): return .batteries(try await host.monitorBattery(owner: owner, connection: id).map(Self.battery))
@@ -627,7 +633,7 @@ private actor PeerSession {
         return IPCRemoteDeviceInfo(peer: device.peer.description, name: device.name, alias: device.alias,
                                    appearance: device.appearance, identifier: identifier, rssi: device.rssi,
                                    services: device.services.map(\.rawValue), bonded: device.bonded, connected: device.connected,
-                                   systemHID: device.systemHID, wakeAllowed: device.wakeAllowed)
+                                   connecting: device.connecting, systemHID: device.systemHID, wakeAllowed: device.wakeAllowed)
     }
 
     private static func policyEffect(_ effect: BluetoothDevicePolicyEffect) -> IPCDevicePolicyEffect {

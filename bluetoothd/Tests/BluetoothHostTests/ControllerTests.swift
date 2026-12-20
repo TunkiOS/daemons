@@ -146,8 +146,11 @@ private actor FakeController: HCITransport {
     let owner = UUID()
     try await host.startScan(owner: owner)
     try await host.advertise(owner: owner, data: Data([2, 1, 6]))
+    #expect(await host.scanSuspended() == false)
     try await host.suspend()
+    #expect(await host.scanSuspended() == true)
     try await host.resume()
+    #expect(await host.scanSuspended() == false)
     let commands = await fake.packets.compactMap { packet -> Data? in
         if case .command(let bytes) = packet { return bytes }
         return nil
@@ -596,4 +599,31 @@ private final class LogRecorder: @unchecked Sendable {
     try await host.unlistenChannel(owner: first, psm: allocated)
     #expect(try await host.publishChannel(owner: second, secure: false) == allocated)
     await host.unregister(second)
+}
+
+@Test func manualChannelAcceptanceIsOwnedByTheListener() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: FakeController())),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    let owner = UUID(), other = UUID()
+    let psm = try await host.publishChannel(owner: owner, secure: false)
+    await #expect(throws: BluetoothHostError.unauthorized) {
+        try await host.setChannelAcceptance(owner: other, psm: psm, manual: true)
+    }
+    try await host.setChannelAcceptance(owner: owner, psm: psm, manual: true)
+    // No incoming request is pending, so neither session may answer.
+    await #expect(throws: BluetoothHostError.unauthorized) {
+        try await host.answerChannel(owner: owner, channel: UUID(), accepted: true)
+    }
+    await host.unregister(owner)
+}
+
+@Test func idleRemoteDeviceIsNotConnecting() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: FakeController())),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    let device = await host.remoteDevice(peer: try BluetoothPeer("11:22:33:44:55:66"))
+    #expect(!device.connected && !device.connecting)
 }

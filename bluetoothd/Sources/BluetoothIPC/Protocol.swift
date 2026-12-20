@@ -201,6 +201,9 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case readMultiple(connection: UUID, handles: [UInt16], variableLength: Bool)
     case write(connection: UUID, handle: UInt16, value: Data, offset: UInt16, withResponse: Bool)
     case reliableWrite(connection: UUID, writes: [IPCWrite])
+    case beginReliableWrite(connection: UUID)
+    case prepareReliableWrite(connection: UUID, write: IPCWrite)
+    case endReliableWrite(connection: UUID, execute: Bool)
     case signedWrite(connection: UUID, handle: UInt16, value: Data)
     case subscribe(connection: UUID, descriptor: UInt16, notifications: Bool, indications: Bool)
     case publish(service: IPCServiceDefinition, dynamic: Bool)
@@ -216,6 +219,8 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case listenLEChannel(psm: UInt16, secure: Bool)
     case publishLEChannel(secure: Bool)
     case unlistenLEChannel(psm: UInt16)
+    case setLEChannelAcceptance(psm: UInt16, manual: Bool)
+    case answerLEChannel(channel: UUID, accepted: Bool)
     case openLEChannel(connection: UUID, psm: UInt16, secure: Bool)
     case leChannelInfo(channel: UUID)
     case sendLEChannel(channel: UUID, data: Data)
@@ -232,6 +237,7 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case configurePrivacy(enabled: Bool)
     case suspend
     case resume
+    case scanSuspendMode
     case monitorBattery(connection: UUID)
     case batteryInfo(peer: String)
     case reportBattery(peer: String, source: String, percentage: UInt8)
@@ -296,6 +302,7 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case advertisingSet(UInt8)
     case advertisingAddress(String?)
     case scannerHardwareOffload(Bool)
+    case scanSuspended(Bool)
     case controllerModalias(String)
     case advertisementMonitor(UUID)
     case discoveryStatus(discovering: Bool, ownerActive: Bool, remainingMilliseconds: UInt64?)
@@ -401,11 +408,13 @@ public struct IPCRemoteDeviceInfo: Codable, Sendable, Equatable {
     public let services: [String]
     public let bonded: Bool
     public let connected: Bool
+    /// A connection procedure is pending and no link exists yet.
+    public let connecting: Bool
     public let systemHID: Bool
     public let wakeAllowed: Bool
 
     public init(peer: String, name: String?, alias: String?, appearance: UInt16?, identifier: IPCPnPIdentifier?,
-                rssi: Int8?, services: [String], bonded: Bool, connected: Bool, systemHID: Bool, wakeAllowed: Bool) {
+                rssi: Int8?, services: [String], bonded: Bool, connected: Bool, connecting: Bool = false, systemHID: Bool, wakeAllowed: Bool) {
         self.peer = peer
         self.name = name
         self.alias = alias
@@ -415,8 +424,26 @@ public struct IPCRemoteDeviceInfo: Codable, Sendable, Equatable {
         self.services = services
         self.bonded = bonded
         self.connected = connected
+        self.connecting = connecting
         self.systemHID = systemHID
         self.wakeAllowed = wakeAllowed
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        peer = try values.decode(String.self, forKey: .peer)
+        name = try values.decodeIfPresent(String.self, forKey: .name)
+        alias = try values.decodeIfPresent(String.self, forKey: .alias)
+        appearance = try values.decodeIfPresent(UInt16.self, forKey: .appearance)
+        identifier = try values.decodeIfPresent(IPCPnPIdentifier.self, forKey: .identifier)
+        rssi = try values.decodeIfPresent(Int8.self, forKey: .rssi)
+        services = try values.decode([String].self, forKey: .services)
+        bonded = try values.decode(Bool.self, forKey: .bonded)
+        connected = try values.decode(Bool.self, forKey: .connected)
+        // Clients built before the connecting state existed omit this key.
+        connecting = try values.decodeIfPresent(Bool.self, forKey: .connecting) ?? false
+        systemHID = try values.decode(Bool.self, forKey: .systemHID)
+        wakeAllowed = try values.decode(Bool.self, forKey: .wakeAllowed)
     }
 }
 

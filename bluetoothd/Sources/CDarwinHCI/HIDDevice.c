@@ -1,6 +1,7 @@
 #include "CDarwinHCI.h"
 #include <IOKit/hidsystem/IOHIDUserDevice.h>
 #include <dispatch/dispatch.h>
+#include <mach/mach_time.h>
 #include <stdlib.h>
 
 struct BluetoothHIDDevice {
