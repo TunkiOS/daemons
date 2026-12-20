@@ -4,10 +4,6 @@
 #include <IOKit/IODataQueueClient.h>
 #include <mach/mach.h>
 
-/// Receive a pending queue notification without blocking.
-void BluetoothDrainQueueNotification(mach_port_t port);
-
-
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOReturn.h>
 
