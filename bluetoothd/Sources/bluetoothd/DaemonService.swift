@@ -279,7 +279,7 @@ private actor PeerSession {
         case .removeBond(let peer): try requirePrivilege(); try await host.removeBond(try BluetoothPeer(peer))
         case .listBonds: try requirePrivilege(); return .peers(await host.bondedPeers().map(\.description))
         case .exchangeMTU(let id): return .mtu(try await gatt(id).bearer.exchangeMTU())
-        case .readRSSI(let id): return .rssi(try await host.adapter.readRSSI(host.link(owner: owner, connection: id)))
+        case .readRSSI(let id): return .rssi(try await host.readRSSI(owner: owner, connection: id))
         case .refreshDevice(let id): try await host.refreshDevice(owner: owner, connection: id)
         case .discoverServices(let id, let primary, let uuid):
             let services = try await host.services(owner: owner, connection: id, primary: primary, uuid: uuid.map(Self.uuid))
@@ -346,6 +346,20 @@ private actor PeerSession {
             let effect = try await host.devicePolicyEffect(peer: BluetoothPeer(device))
             return .devicePolicyEffect(effect.map(Self.policyEffect))
         case .setAdminCallback(let enabled): await host.setAdminCallback(owner: owner, enabled: enabled)
+        case .getLocalName: return .localName(await host.localName())
+        case .setLocalName(let name): try requirePrivilege(); try await host.setLocalName(name)
+        case .getRemoteDevice(let device):
+            try requirePrivilege()
+            return .remoteDevice(Self.deviceInfo(try await host.remoteDevice(peer: BluetoothPeer(device))))
+        case .listRemoteDevices:
+            try requirePrivilege()
+            return .remoteDevices(await host.remoteDevices().map(Self.deviceInfo))
+        case .setRemoteAlias(let device, let alias):
+            try requirePrivilege()
+            try await host.setRemoteAlias(peer: BluetoothPeer(device), alias: alias)
+        case .refreshRemoteDevice(let connection):
+            return .remoteDevice(Self.deviceInfo(try await host.refreshRemoteDevice(owner: owner, connection: connection)))
+        case .setDeviceCallback(let enabled): try requirePrivilege(); await host.setDeviceCallback(owner: owner, enabled: enabled)
         case .controllerDiagnostics:
             try requirePrivilege()
             let value = await host.adapter.controller.statistics()
@@ -452,6 +466,8 @@ private actor PeerSession {
         case .batteryInfoChanged(let identity, let readings):
             peer.send(IPCEvent.batteryInfoChanged(peer: identity.description, readings: readings.map(Self.battery)), event: true)
         case .refreshBatteryInfo: peer.send(IPCEvent.refreshBatteryInfo, event: true)
+        case .localNameChanged(let name): peer.send(IPCEvent.localNameChanged(name), event: true)
+        case .remoteDeviceChanged(let device): peer.send(IPCEvent.remoteDeviceChanged(Self.deviceInfo(device)), event: true)
         case .allowedServicesChanged(let services):
             peer.send(IPCEvent.allowedServicesChanged(services.map(\.rawValue)), event: true)
         case .devicePolicyEffectChanged(let identity, let effect):
@@ -525,6 +541,15 @@ private actor PeerSession {
         try LEScanFilter(services: filter.services.map(Self.uuid), peer: filter.peer.map(BluetoothPeer.init), namePrefix: filter.namePrefix,
                          manufacturer: filter.manufacturer, manufacturerData: filter.manufacturerData, manufacturerMask: filter.manufacturerMask,
                          serviceDataUUID: filter.serviceDataUUID.map(Self.uuid), serviceData: filter.serviceData, serviceDataMask: filter.serviceDataMask)
+    }
+
+    private static func deviceInfo(_ device: BluetoothRemoteDeviceInfo) -> IPCRemoteDeviceInfo {
+        let identifier = device.identifier.map { IPCPnPIdentifier(vendorSource: $0.vendorSource, vendor: $0.vendor,
+                                                                  product: $0.product, version: $0.version) }
+        return IPCRemoteDeviceInfo(peer: device.peer.description, name: device.name, alias: device.alias,
+                                   appearance: device.appearance, identifier: identifier, rssi: device.rssi,
+                                   services: device.services.map(\.rawValue), bonded: device.bonded, connected: device.connected,
+                                   systemHID: device.systemHID, wakeAllowed: device.wakeAllowed)
     }
 
     private static func policyEffect(_ effect: BluetoothDevicePolicyEffect) -> IPCDevicePolicyEffect {
