@@ -153,3 +153,18 @@ private actor FakeController: HCITransport {
     #expect(await host.batteryInfo(peer: peer).isEmpty)
     await host.close()
 }
+
+@Test func controllerLinkUpdateEvents() throws {
+    let parameters = try HCIEvent(data: Data([0x3e, 10, 0x03, 0, 1, 0, 24, 0, 2, 0, 200, 0]))
+    let connection = try #require(LELinkUpdate.decode(parameters))
+    #expect(connection.handle == 1)
+    #expect(connection.update == .parameters(status: 0, interval: 24, latency: 2, timeout: 200))
+    let phy = try HCIEvent(data: Data([0x3e, 6, 0x0c, 0, 1, 0, 2, 2]))
+    #expect(LELinkUpdate.decode(phy)?.update == .phy(status: 0, tx: 2, rx: 2))
+    let length = try HCIEvent(data: Data([0x3e, 11, 0x07, 1, 0, 251, 0, 0x48, 0x08, 251, 0, 0x48, 0x08]))
+    #expect(LELinkUpdate.decode(length)?.update == .dataLength(txOctets: 251, txTime: 2120, rxOctets: 251, rxTime: 2120))
+    let subrate = try HCIEvent(data: Data([0x3e, 12, 0x23, 0, 1, 0, 2, 0, 3, 0, 4, 0, 200, 0]))
+    #expect(LELinkUpdate.decode(subrate)?.update == .subrate(status: 0, factor: 2, latency: 3, continuation: 4, timeout: 200))
+    let malformed = try HCIEvent(data: Data([0x3e, 3, 0x03, 0, 1]))
+    #expect(LELinkUpdate.decode(malformed) == nil)
+}
