@@ -240,9 +240,17 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case setRemoteAlias(peer: String, alias: String?)
     case refreshRemoteDevice(connection: UUID)
     case setDeviceCallback(enabled: Bool)
+    case setManagerCallback(enabled: Bool)
+    case setConnectionCallback(enabled: Bool)
+    case connectHIDProfile(peer: String)
+    case disconnectHIDProfile(peer: String)
     case readHIDReport(peer: String, service: Int, type: UInt8, id: UInt8)
     case writeHIDReport(peer: String, service: Int, type: UInt8, id: UInt8, value: Data)
     case controllerDiagnostics
+    case getLogLevel
+    case setLogLevel(level: UInt8)
+    case getDebugLogging
+    case setDebugLogging(enabled: Bool)
     case setHCICapture(enabled: Bool)
     case updateConnection(connection: UUID, intervalMin: UInt16, intervalMax: UInt16, latency: UInt16, timeout: UInt16)
     case readPHY(connection: UUID)
@@ -283,6 +291,8 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case remoteDevice(IPCRemoteDeviceInfo)
     case remoteDevices([IPCRemoteDeviceInfo])
     case diagnostics(IPCControllerDiagnostics)
+    case logLevel(UInt8)
+    case debugLogging(Bool)
     case capturePath(String?)
 }
 
@@ -322,6 +332,10 @@ public enum IPCEvent: Codable, Sendable, Equatable {
     case devicePolicyEffectChanged(peer: String, effect: IPCDevicePolicyEffect)
     case localNameChanged(String)
     case remoteDeviceChanged(IPCRemoteDeviceInfo)
+    case remoteDeviceCleared(peer: String)
+    case connectionObserved(IPCLink)
+    case disconnectionObserved(link: IPCLink, reason: UInt8)
+    case connectionFailed(peer: String, error: IPCError)
 }
 
 /// Privileged HCI traffic statistics and capture state.
