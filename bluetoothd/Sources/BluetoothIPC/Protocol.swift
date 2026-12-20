@@ -166,6 +166,10 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case startScan(services: [String], duplicates: Bool)
     case filteredScan(filter: IPCScanFilter, active: Bool, duplicates: Bool)
     case stopScan
+    case startTimedDiscovery(filter: IPCScanFilter, active: Bool, duplicates: Bool, durationMilliseconds: UInt32)
+    case discoveryStatus
+    case scannerHardwareOffload
+    case controllerModalias
     case startAdvertisementMonitor(filter: IPCScanFilter, patterns: [IPCAdvertisementPattern], active: Bool,
                                    highThreshold: Int8, lowThreshold: Int8, timeout: UInt8, samplingPeriod: UInt8)
     case stopAdvertisementMonitor(id: UUID)
@@ -212,6 +216,7 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case configurePeriodicAdvertising(handle: UInt8, intervalMin: UInt16, intervalMax: UInt16, includeTransmitPower: Bool, data: Data)
     case enablePeriodicAdvertising(handle: UInt8, enabled: Bool)
     case removeAdvertisingSet(handle: UInt8)
+    case advertisingAddress(handle: UInt8)
     case configurePrivacy(enabled: Bool)
     case suspend
     case resume
@@ -235,6 +240,8 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case setRemoteAlias(peer: String, alias: String?)
     case refreshRemoteDevice(connection: UUID)
     case setDeviceCallback(enabled: Bool)
+    case readHIDReport(peer: String, service: Int, type: UInt8, id: UInt8)
+    case writeHIDReport(peer: String, service: Int, type: UInt8, id: UInt8, value: Data)
     case controllerDiagnostics
     case setHCICapture(enabled: Bool)
     case updateConnection(connection: UUID, intervalMin: UInt16, intervalMax: UInt16, latency: UInt16, timeout: UInt16)
@@ -261,7 +268,11 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case registration(IPCRegistration)
     case channel(UUID)
     case advertisingSet(UInt8)
+    case advertisingAddress(String?)
+    case scannerHardwareOffload(Bool)
+    case controllerModalias(String)
     case advertisementMonitor(UUID)
+    case discoveryStatus(discovering: Bool, ownerActive: Bool, remainingMilliseconds: UInt64?)
     case phy(tx: UInt8, rx: UInt8)
     case enhancedBearers(Int)
     case batteries([IPCBatteryInfo])
@@ -289,6 +300,8 @@ public enum IPCEvent: Codable, Sendable, Equatable {
     case advertisement(peer: String, data: Data, rssi: Int8?, name: String?, eventType: UInt16, sid: UInt8?)
     case advertisementFound(id: UUID, peer: String, data: Data, rssi: Int8?, name: String?, eventType: UInt16, sid: UInt8?)
     case advertisementLost(id: UUID, peer: String, data: Data, rssi: Int8?, name: String?, eventType: UInt16, sid: UInt8?)
+    case discoveryChanged(Bool)
+    case discoveryFinished
     case connected(IPCLink)
     case disconnected(connection: UUID, reason: UInt8)
     case linkUpdated(connection: UUID, update: IPCLinkUpdate)
