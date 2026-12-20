@@ -2,7 +2,8 @@ import Foundation
 
 /// Public service and wire protocol identifiers.
 public enum BluetoothService {
-    public static let machService = "org.puredarwin.bluetoothd"
+    public static let machService = "org.pureswift.bluetoothd"
+    public static let legacyMachService = "org.puredarwin.bluetoothd"
     public static let version: UInt64 = 1
     public static let maximumPayload = 1_048_576
 }
@@ -122,6 +123,26 @@ public struct IPCLink: Codable, Sendable, Equatable {
     public init(identifier: UUID, peer: String, central: Bool) { self.identifier = identifier; self.peer = peer; self.central = central }
 }
 
+/// LE discovery filters evaluated independently for every scan session.
+public struct IPCScanFilter: Codable, Equatable, Sendable {
+    public var services: [String]
+    public var peer: String?
+    public var namePrefix: String?
+    public var manufacturer: UInt16?
+    public var manufacturerData: Data?
+    public var manufacturerMask: Data?
+    public var serviceDataUUID: String?
+    public var serviceData: Data?
+    public var serviceDataMask: Data?
+    public init(services: [String] = [], peer: String? = nil, namePrefix: String? = nil, manufacturer: UInt16? = nil,
+                manufacturerData: Data? = nil, manufacturerMask: Data? = nil, serviceDataUUID: String? = nil,
+                serviceData: Data? = nil, serviceDataMask: Data? = nil) {
+        self.services = services; self.peer = peer; self.namePrefix = namePrefix; self.manufacturer = manufacturer
+        self.manufacturerData = manufacturerData; self.manufacturerMask = manufacturerMask; self.serviceDataUUID = serviceDataUUID
+        self.serviceData = serviceData; self.serviceDataMask = serviceDataMask
+    }
+}
+
 /// Operations available through the versioned native XPC service.
 public enum IPCRequest: Codable, Sendable, Equatable {
     case status
@@ -130,8 +151,11 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case setAdapterEnabled(identifier: String, enabled: Bool)
     case setDefaultAdapter(identifier: String)
     case startScan(services: [String], duplicates: Bool)
+    case filteredScan(filter: IPCScanFilter, active: Bool, duplicates: Bool)
     case stopScan
     case connect(peer: String)
+    case startBackgroundConnection(peer: String)
+    case stopBackgroundConnection(peer: String)
     case disconnect(connection: UUID)
     case pair(peer: String, passkey: UInt32?, authenticated: Bool, systemHID: Bool)
     case removeBond(peer: String)
@@ -172,6 +196,13 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case enablePeriodicAdvertising(handle: UInt8, enabled: Bool)
     case removeAdvertisingSet(handle: UInt8)
     case configurePrivacy(enabled: Bool)
+    case suspend
+    case resume
+    case monitorBattery(connection: UUID)
+    case batteryInfo(peer: String)
+    case reportBattery(peer: String, source: String, percentage: UInt8)
+    case controllerDiagnostics
+    case setHCICapture(enabled: Bool)
     case updateConnection(connection: UUID, intervalMin: UInt16, intervalMax: UInt16, latency: UInt16, timeout: UInt16)
     case readPHY(connection: UUID)
     case setPHY(connection: UUID, tx: UInt8, rx: UInt8, options: UInt16)
@@ -198,6 +229,9 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case advertisingSet(UInt8)
     case phy(tx: UInt8, rx: UInt8)
     case enhancedBearers(Int)
+    case batteries([IPCBatteryInfo])
+    case diagnostics(IPCControllerDiagnostics)
+    case capturePath(String?)
 }
 
 public enum IPCEvent: Codable, Sendable, Equatable {
@@ -213,6 +247,34 @@ public enum IPCEvent: Codable, Sendable, Equatable {
     case subscription(peer: String, handle: UInt16, configuration: UInt16)
     case pairingPrompt(transaction: UUID, peer: String, kind: String, number: UInt32?)
     case incomingChannel(connection: UUID, channel: UUID, psm: UInt16)
+    case advertisingStopped(handle: UInt8, status: UInt8, completedEvents: UInt8)
+    case suspended(Bool)
+    case battery(IPCBatteryInfo)
+}
+
+/// Privileged HCI traffic statistics and capture state.
+public struct IPCControllerDiagnostics: Codable, Equatable, Sendable {
+    public let commandsSent: UInt64
+    public let aclSent: UInt64
+    public let eventsReceived: UInt64
+    public let aclReceived: UInt64
+    public let resets: UInt64
+    public let overflows: UInt64
+    public let capturePath: String?
+    public init(commandsSent: UInt64, aclSent: UInt64, eventsReceived: UInt64, aclReceived: UInt64,
+                resets: UInt64, overflows: UInt64, capturePath: String?) {
+        self.commandsSent = commandsSent; self.aclSent = aclSent; self.eventsReceived = eventsReceived
+        self.aclReceived = aclReceived; self.resets = resets; self.overflows = overflows; self.capturePath = capturePath
+    }
+}
+
+public struct IPCBatteryInfo: Codable, Sendable, Equatable {
+    public let peer: String
+    public let source: String
+    public let percentage: UInt8
+    public init(peer: String, source: String, percentage: UInt8) {
+        self.peer = peer; self.source = source; self.percentage = percentage
+    }
 }
 
 /// A structured host or ATT error returned for a particular request.
