@@ -2,7 +2,8 @@ import Testing
 import BluetoothIPC
 
 @Test func serviceIdentifier() {
-    #expect(BluetoothService.machService == "org.puredarwin.bluetoothd")
+    #expect(BluetoothService.machService == "org.pureswift.bluetoothd")
+    #expect(BluetoothService.legacyMachService == "org.puredarwin.bluetoothd")
 }
 
 import Foundation
