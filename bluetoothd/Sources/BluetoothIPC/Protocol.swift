@@ -228,6 +228,13 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case isServiceAllowed(uuid: String)
     case devicePolicyEffect(peer: String)
     case setAdminCallback(enabled: Bool)
+    case getLocalName
+    case setLocalName(name: String)
+    case getRemoteDevice(peer: String)
+    case listRemoteDevices
+    case setRemoteAlias(peer: String, alias: String?)
+    case refreshRemoteDevice(connection: UUID)
+    case setDeviceCallback(enabled: Bool)
     case controllerDiagnostics
     case setHCICapture(enabled: Bool)
     case updateConnection(connection: UUID, intervalMin: UInt16, intervalMax: UInt16, latency: UInt16, timeout: UInt16)
@@ -261,6 +268,9 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case allowedServices([String])
     case serviceAllowed(Bool)
     case devicePolicyEffect(IPCDevicePolicyEffect?)
+    case localName(String)
+    case remoteDevice(IPCRemoteDeviceInfo)
+    case remoteDevices([IPCRemoteDeviceInfo])
     case diagnostics(IPCControllerDiagnostics)
     case capturePath(String?)
 }
@@ -297,6 +307,8 @@ public enum IPCEvent: Codable, Sendable, Equatable {
     case refreshBatteryInfo
     case allowedServicesChanged([String])
     case devicePolicyEffectChanged(peer: String, effect: IPCDevicePolicyEffect)
+    case localNameChanged(String)
+    case remoteDeviceChanged(IPCRemoteDeviceInfo)
 }
 
 /// Privileged HCI traffic statistics and capture state.
@@ -312,6 +324,49 @@ public struct IPCControllerDiagnostics: Codable, Equatable, Sendable {
                 resets: UInt64, overflows: UInt64, capturePath: String?) {
         self.commandsSent = commandsSent; self.aclSent = aclSent; self.eventsReceived = eventsReceived
         self.aclReceived = aclReceived; self.resets = resets; self.overflows = overflows; self.capturePath = capturePath
+    }
+}
+
+public struct IPCPnPIdentifier: Codable, Sendable, Equatable {
+    public let vendorSource: UInt8
+    public let vendor: UInt16
+    public let product: UInt16
+    public let version: UInt16
+
+    public init(vendorSource: UInt8, vendor: UInt16, product: UInt16, version: UInt16) {
+        self.vendorSource = vendorSource
+        self.vendor = vendor
+        self.product = product
+        self.version = version
+    }
+}
+
+public struct IPCRemoteDeviceInfo: Codable, Sendable, Equatable {
+    public let peer: String
+    public let name: String?
+    public let alias: String?
+    public let appearance: UInt16?
+    public let identifier: IPCPnPIdentifier?
+    public let rssi: Int8?
+    public let services: [String]
+    public let bonded: Bool
+    public let connected: Bool
+    public let systemHID: Bool
+    public let wakeAllowed: Bool
+
+    public init(peer: String, name: String?, alias: String?, appearance: UInt16?, identifier: IPCPnPIdentifier?,
+                rssi: Int8?, services: [String], bonded: Bool, connected: Bool, systemHID: Bool, wakeAllowed: Bool) {
+        self.peer = peer
+        self.name = name
+        self.alias = alias
+        self.appearance = appearance
+        self.identifier = identifier
+        self.rssi = rssi
+        self.services = services
+        self.bonded = bonded
+        self.connected = connected
+        self.systemHID = systemHID
+        self.wakeAllowed = wakeAllowed
     }
 }
 
