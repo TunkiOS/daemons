@@ -50,33 +50,34 @@
     "org.chromium.bluetooth.BatteryManagerCallback": {
       "source": "service/src/iface_battery_manager.rs",
       "methods": [
-        {"method": "OnBatteryInfoUpdated", "phase": 1, "status": "present", "native": "battery"}
+        {"method": "OnBatteryInfoUpdated", "phase": 1, "status": "present", "native": "batteryInfoChanged; legacy battery"}
       ]
     },
     "org.chromium.bluetooth.BatteryManager": {
       "source": "service/src/iface_battery_manager.rs",
       "methods": [
-        {"method": "RegisterBatteryCallback", "phase": 1, "status": "partial", "native": "XPC battery events"},
-        {"method": "UnregisterBatteryCallback", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
+        {"method": "RegisterBatteryCallback", "phase": 1, "status": "present", "native": "setBatteryCallback enabled"},
+        {"method": "UnregisterBatteryCallback", "phase": 1, "status": "present", "native": "setBatteryCallback disabled"},
         {"method": "GetBatteryInformation", "phase": 1, "status": "present", "native": "batteryInfo"}
       ]
     },
     "org.chromium.bluetooth.BatteryProviderCallback": {
       "source": "service/src/iface_battery_provider_manager.rs",
       "methods": [
-        {"method": "RefreshBatteryInfo", "phase": 1, "status": "missing"}
+        {"method": "RefreshBatteryInfo", "phase": 1, "status": "present", "native": "refreshBatteryInfo; refreshBatteryProviders"}
       ]
     },
     "org.chromium.bluetooth.BatteryProviderManager": {
       "source": "service/src/iface_battery_provider_manager.rs",
       "methods": [
-        {"method": "RegisterBatteryProvider", "phase": 1, "status": "partial", "native": "reportBattery by source; explicit registration absent"},
-        {"method": "UnregisterBatteryProvider", "phase": 1, "status": "partial", "native": "session lifecycle; explicit provider unregister absent"},
+        {"method": "RegisterBatteryProvider", "phase": 1, "status": "present", "native": "registerBatteryProvider; XPC session identity"},
+        {"method": "UnregisterBatteryProvider", "phase": 1, "status": "present", "native": "unregisterBatteryProvider; session cleanup"},
         {"method": "SetBatteryInfo", "phase": 1, "status": "present", "native": "reportBattery"},
-        {"method": "RemoveBatteryInfo", "phase": 1, "status": "partial", "native": "session/provider expiry; explicit remove absent"}
+        {"method": "RemoveBatteryInfo", "phase": 1, "status": "present", "native": "removeBatteryInfo by peer and source"}
       ],
       "host_test_examples": [
-        "suspendRetainsScanAdvertisingAndBatteryProviderLeases"
+        "suspendRetainsScanAdvertisingAndBatteryProviderLeases",
+        "batteryProviderLifecycle"
       ]
     },
     "org.chromium.bluetooth.BluetoothCallback": {
@@ -236,19 +237,22 @@
     "org.chromium.bluetooth.AdminPolicyCallback": {
       "source": "service/src/iface_bluetooth_admin.rs",
       "methods": [
-        {"method": "OnServiceAllowlistChanged", "phase": 1, "status": "missing"},
-        {"method": "OnDevicePolicyEffectChanged", "phase": 1, "status": "missing"}
+        {"method": "OnServiceAllowlistChanged", "phase": 1, "status": "present", "native": "allowedServicesChanged"},
+        {"method": "OnDevicePolicyEffectChanged", "phase": 1, "status": "partial", "native": "devicePolicyEffectChanged; known advertised and discovered services"}
       ]
     },
     "org.chromium.bluetooth.BluetoothAdmin": {
       "source": "service/src/iface_bluetooth_admin.rs",
       "methods": [
-        {"method": "IsServiceAllowed", "phase": 1, "status": "missing"},
-        {"method": "SetAllowedServices", "phase": 1, "status": "missing"},
-        {"method": "GetAllowedServices", "phase": 1, "status": "missing"},
-        {"method": "GetDevicePolicyEffect", "phase": 1, "status": "missing"},
-        {"method": "RegisterAdminPolicyCallback", "phase": 1, "status": "missing"},
-        {"method": "UnregisterAdminPolicyCallback", "phase": 1, "status": "missing"}
+        {"method": "IsServiceAllowed", "phase": 1, "status": "present", "native": "isServiceAllowed"},
+        {"method": "SetAllowedServices", "phase": 1, "status": "present", "native": "root-controlled persistent allowlist; HOGP enforcement"},
+        {"method": "GetAllowedServices", "phase": 1, "status": "present", "native": "getAllowedServices"},
+        {"method": "GetDevicePolicyEffect", "phase": 1, "status": "partial", "native": "devicePolicyEffect; known advertised and discovered services; HOGP"},
+        {"method": "RegisterAdminPolicyCallback", "phase": 1, "status": "present", "native": "setAdminCallback enabled on selected adapter"},
+        {"method": "UnregisterAdminPolicyCallback", "phase": 1, "status": "present", "native": "setAdminCallback disabled or XPC session cleanup"}
+      ],
+      "host_test_examples": [
+        "adminPolicyPersistsAndBlocksSystemHID"
       ]
     },
     "org.chromium.bluetooth.BluetoothGattCallback": {
