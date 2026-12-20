@@ -34,6 +34,7 @@ private actor FakeController: HCITransport {
             case 0x1001: result = Data([extended ? 9 : 6, 0, 0, 6, 0, 0, 0, 0])
             case 0x1009: result = address
             case 0x2003: result = Data([privacy ? 0x40 : 0, extended ? 0x10 : 0, 0, 0, 0, 0, 0, 0])
+            case 0x201c: result = Data(littleEndian: UInt64(1) << 35 | UInt64(1) << 38 | UInt64(1) << 28)
             case 0x202a: result = Data([4])
             case 0x2002: result = Data([27, 0, 4])
             case 0x203a: result = Data([0x40, 0x06])
@@ -565,11 +566,13 @@ private final class LogRecorder: @unchecked Sendable {
     defer { try? FileManager.default.removeItem(at: directory) }
     let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: FakeController())),
                              store: try BondStore(path: directory.appendingPathComponent("keys.json")))
-    _ = try await host.open()
+    let info = try await host.open()
+    #expect(info.supportedRoles == ["central", "peripheral", "centralPeripheral"])
     let first = UUID(), second = UUID()
     let included = try await host.publish(owner: first, service: .init(uuid: .bit16(0x180f), primary: false, characteristics: []))
     let parent = try await host.publish(owner: first, service: .init(uuid: .bit16(0x180d), characteristics: [], includedServices: [included.handle]))
     let other = try await host.publish(owner: second, service: .init(uuid: .bit16(0x181a), characteristics: []))
+    #expect(await host.database.serviceUUIDs().contains(BluetoothUUID.bit16(0x180d).bit128))
     try await host.clearServices(owner: first)
     let attributes = await host.database.attributes(start: 1, end: 0xffff)
     #expect(!attributes.contains { $0.handle == included.handle || $0.handle == parent.handle })
