@@ -1,0 +1,543 @@
+{
+  "baseline": {
+    "commit": "745ee92b87ed62b5a8a1bac47d5df8cad623bf59",
+    "source_root": "https://android.googlesource.com/platform/packages/modules/Bluetooth/+/745ee92b87ed62b5a8a1bac47d5df8cad623bf59/system/gd/rust/linux/"
+  },
+  "status_definitions": {
+    "present": "Native operation or event exists; target hardware acceptance remains pending.",
+    "partial": "Equivalent covers only the listed behaviors or uses a different native lifecycle.",
+    "missing": "Required Phase 1 functionality has no equivalent identified.",
+    "deferred": "Phase 2 Classic, audio or related profile functionality."
+  },
+  "verification": {
+    "host": "See named host or PAL tests; a group test does not prove every method.",
+    "target": "Cross SDK build, bootable image, independent peer interoperability and physical controller tests pending."
+  },
+  "interfaces": {
+    "org.chromium.bluetooth.Experimental": {
+      "source": "mgmt/src/bluetooth_experimental_dbus.rs",
+      "methods": [
+        {"method": "SetLLPrivacy", "phase": 1, "status": "present", "native": "configurePrivacy"}
+      ]
+    },
+    "org.chromium.bluetooth.Manager": {
+      "source": "mgmt/src/bluetooth_manager_dbus.rs",
+      "methods": [
+        {"method": "Start", "phase": 1, "status": "present", "native": "setAdapterEnabled"},
+        {"method": "Stop", "phase": 1, "status": "present", "native": "setAdapterEnabled"},
+        {"method": "GetAdapterEnabled", "phase": 1, "status": "present", "native": "listAdapters"},
+        {"method": "RegisterCallback", "phase": 1, "status": "missing"},
+        {"method": "GetFlossEnabled", "phase": 1, "status": "partial", "native": "Native service enabled state via listAdapters; there is no stack selection"},
+        {"method": "SetFlossEnabled", "phase": 1, "status": "partial", "native": "setAdapterEnabled; native service policy differs"},
+        {"method": "GetAvailableAdapters", "phase": 1, "status": "present", "native": "listAdapters"},
+        {"method": "GetDefaultAdapter", "phase": 1, "status": "present", "native": "listAdapters"},
+        {"method": "SetDesiredDefaultAdapter", "phase": 1, "status": "present", "native": "setDefaultAdapter"},
+        {"method": "GetFlossApiVersion", "phase": 1, "status": "present", "native": "BluetoothService.version"},
+        {"method": "SetTabletMode", "phase": 1, "status": "missing"}
+      ],
+      "host_test_examples": [
+        "registryKeepsStableAdapterSelectionAcrossReplug"
+      ]
+    },
+    "org.chromium.bluetooth.ManagerCallback": {
+      "source": "mgmt/src/bluetooth_manager_dbus.rs",
+      "methods": [
+        {"method": "OnHciDeviceChanged", "phase": 1, "status": "present", "native": "adapters"},
+        {"method": "OnHciEnabledChanged", "phase": 1, "status": "present", "native": "adapters"},
+        {"method": "OnDefaultAdapterChanged", "phase": 1, "status": "present", "native": "adapters"}
+      ]
+    },
+    "org.chromium.bluetooth.BatteryManagerCallback": {
+      "source": "service/src/iface_battery_manager.rs",
+      "methods": [
+        {"method": "OnBatteryInfoUpdated", "phase": 1, "status": "present", "native": "battery"}
+      ]
+    },
+    "org.chromium.bluetooth.BatteryManager": {
+      "source": "service/src/iface_battery_manager.rs",
+      "methods": [
+        {"method": "RegisterBatteryCallback", "phase": 1, "status": "partial", "native": "XPC battery events"},
+        {"method": "UnregisterBatteryCallback", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
+        {"method": "GetBatteryInformation", "phase": 1, "status": "present", "native": "batteryInfo"}
+      ]
+    },
+    "org.chromium.bluetooth.BatteryProviderCallback": {
+      "source": "service/src/iface_battery_provider_manager.rs",
+      "methods": [
+        {"method": "RefreshBatteryInfo", "phase": 1, "status": "missing"}
+      ]
+    },
+    "org.chromium.bluetooth.BatteryProviderManager": {
+      "source": "service/src/iface_battery_provider_manager.rs",
+      "methods": [
+        {"method": "RegisterBatteryProvider", "phase": 1, "status": "partial", "native": "reportBattery by source; explicit registration absent"},
+        {"method": "UnregisterBatteryProvider", "phase": 1, "status": "partial", "native": "session lifecycle; explicit provider unregister absent"},
+        {"method": "SetBatteryInfo", "phase": 1, "status": "present", "native": "reportBattery"},
+        {"method": "RemoveBatteryInfo", "phase": 1, "status": "partial", "native": "session/provider expiry; explicit remove absent"}
+      ],
+      "host_test_examples": [
+        "suspendRetainsScanAdvertisingAndBatteryProviderLeases"
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothCallback": {
+      "source": "service/src/iface_bluetooth.rs",
+      "methods": [
+        {"method": "OnAdapterPropertyChanged", "phase": 1, "status": "present", "native": "adapter, adapters"},
+        {"method": "OnDevicePropertiesChanged", "phase": 1, "status": "partial", "native": "advertisement, security and connection events; no complete device metadata"},
+        {"method": "OnAddressChanged", "phase": 1, "status": "present", "native": "adapter"},
+        {"method": "OnNameChanged", "phase": 1, "status": "missing"},
+        {"method": "OnDiscoverableChanged", "phase": 1, "status": "missing"},
+        {"method": "OnDeviceFound", "phase": 1, "status": "present", "native": "advertisement"},
+        {"method": "OnDeviceCleared", "phase": 1, "status": "missing"},
+        {"method": "OnDeviceKeyMissing", "phase": 1, "status": "partial", "native": "security failures; no dedicated event"},
+        {"method": "OnDiscoveringChanged", "phase": 1, "status": "partial", "native": "scan request results"},
+        {"method": "OnSspRequest", "phase": 1, "status": "present", "native": "pairingPrompt"},
+        {"method": "OnPinRequest", "phase": 1, "status": "missing"},
+        {"method": "OnPinDisplay", "phase": 1, "status": "missing"},
+        {"method": "OnBondStateChanged", "phase": 1, "status": "partial", "native": "security event; no dedicated bond state machine event"},
+        {"method": "OnSdpSearchComplete", "phase": 2, "status": "deferred"},
+        {"method": "OnSdpRecordCreated", "phase": 2, "status": "deferred"}
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothConnectionCallback": {
+      "source": "service/src/iface_bluetooth.rs",
+      "methods": [
+        {"method": "OnDeviceConnected", "phase": 1, "status": "present", "native": "connected"},
+        {"method": "OnDeviceDisconnected", "phase": 1, "status": "present", "native": "disconnected"},
+        {"method": "OnDeviceConnectionFailed", "phase": 1, "status": "missing"}
+      ]
+    },
+    "org.chromium.bluetooth.Bluetooth": {
+      "source": "service/src/iface_bluetooth.rs",
+      "methods": [
+        {"method": "RegisterCallback", "phase": 1, "status": "missing"},
+        {"method": "UnregisterCallback", "phase": 1, "status": "missing"},
+        {"method": "RegisterConnectionCallback", "phase": 1, "status": "missing"},
+        {"method": "UnregisterConnectionCallback", "phase": 1, "status": "missing"},
+        {"method": "GetAddress", "phase": 1, "status": "present", "native": "status"},
+        {"method": "GetUuids", "phase": 1, "status": "partial", "native": "discoverServices; local adapter UUID enumeration not exposed"},
+        {"method": "GetName", "phase": 1, "status": "missing"},
+        {"method": "SetName", "phase": 1, "status": "missing"},
+        {"method": "GetBluetoothClass", "phase": 1, "status": "missing"},
+        {"method": "SetBluetoothClass", "phase": 1, "status": "missing"},
+        {"method": "GetDiscoverable", "phase": 1, "status": "missing"},
+        {"method": "GetDiscoverableTimeout", "phase": 1, "status": "missing"},
+        {"method": "SetDiscoverable", "phase": 1, "status": "missing"},
+        {"method": "IsMultiAdvertisementSupported", "phase": 1, "status": "partial", "native": "controller capabilities and createAdvertisingSet"},
+        {"method": "IsLeExtendedAdvertisingSupported", "phase": 1, "status": "partial", "native": "status.features and createAdvertisingSet"},
+        {"method": "StartDiscovery", "phase": 1, "status": "present", "native": "startScan"},
+        {"method": "CancelDiscovery", "phase": 1, "status": "present", "native": "stopScan"},
+        {"method": "IsDiscovering", "phase": 1, "status": "missing"},
+        {"method": "GetDiscoveryEndMillis", "phase": 1, "status": "missing"},
+        {"method": "CreateBond", "phase": 1, "status": "present", "native": "pair"},
+        {"method": "CancelBondProcess", "phase": 1, "status": "partial", "native": "request cancellation"},
+        {"method": "RemoveBond", "phase": 1, "status": "present", "native": "removeBond"},
+        {"method": "GetBondedDevices", "phase": 1, "status": "present", "native": "listBonds"},
+        {"method": "GetBondState", "phase": 1, "status": "partial", "native": "listBonds and security events"},
+        {"method": "SetPin", "phase": 1, "status": "missing"},
+        {"method": "SetPasskey", "phase": 1, "status": "present", "native": "pairingAnswer"},
+        {"method": "SetPairingConfirmation", "phase": 1, "status": "present", "native": "pairingAnswer"},
+        {"method": "GetRemoteName", "phase": 1, "status": "partial", "native": "advertisement.name"},
+        {"method": "GetRemoteType", "phase": 1, "status": "partial", "native": "peer address type and LE connection identity"},
+        {"method": "GetRemoteAlias", "phase": 1, "status": "missing"},
+        {"method": "SetRemoteAlias", "phase": 1, "status": "missing"},
+        {"method": "GetRemoteClass", "phase": 1, "status": "missing"},
+        {"method": "GetRemoteAppearance", "phase": 1, "status": "missing"},
+        {"method": "GetRemoteConnected", "phase": 1, "status": "partial", "native": "connected/disconnected events"},
+        {"method": "GetRemoteWakeAllowed", "phase": 1, "status": "missing"},
+        {"method": "GetRemoteVendorProductInfo", "phase": 1, "status": "missing"},
+        {"method": "GetRemoteAddressType", "phase": 1, "status": "partial", "native": "peer address includes type"},
+        {"method": "GetRemoteRSSI", "phase": 1, "status": "partial", "native": "readRSSI for connected peers"},
+        {"method": "GetConnectedDevices", "phase": 1, "status": "partial", "native": "connected/disconnected events; no enumeration"},
+        {"method": "GetConnectionState", "phase": 1, "status": "partial", "native": "connected/disconnected events"},
+        {"method": "GetProfileConnectionState", "phase": 1, "status": "missing"},
+        {"method": "GetRemoteUuids", "phase": 1, "status": "partial", "native": "discoverServices"},
+        {"method": "FetchRemoteUuids", "phase": 1, "status": "partial", "native": "discoverServices"},
+        {"method": "SdpSearch", "phase": 2, "status": "deferred"},
+        {"method": "CreateSdpRecord", "phase": 2, "status": "deferred"},
+        {"method": "RemoveSdpRecord", "phase": 2, "status": "deferred"},
+        {"method": "ConnectAllEnabledProfiles", "phase": 1, "status": "missing"},
+        {"method": "DisconnectAllEnabledProfiles", "phase": 1, "status": "missing"},
+        {"method": "IsWbsSupported", "phase": 2, "status": "deferred"},
+        {"method": "IsSwbSupported", "phase": 2, "status": "deferred"},
+        {"method": "GetSupportedRoles", "phase": 1, "status": "partial", "native": "controller feature bits; no explicit role list"},
+        {"method": "IsCodingFormatSupported", "phase": 2, "status": "deferred"},
+        {"method": "IsLEAudioSupported", "phase": 2, "status": "deferred"},
+        {"method": "IsDualModeAudioSinkDevice", "phase": 2, "status": "deferred"},
+        {"method": "GetDumpsys", "phase": 1, "status": "partial", "native": "controllerDiagnostics"}
+      ]
+    },
+    "org.chromium.bluetooth.SocketManagerCallback": {
+      "source": "service/src/iface_bluetooth.rs",
+      "methods": [
+        {"method": "OnIncomingSocketReady", "phase": 1, "status": "present", "native": "listenLEChannel response"},
+        {"method": "OnIncomingSocketClosed", "phase": 1, "status": "present", "native": "unlistenLEChannel response"},
+        {"method": "OnHandleIncomingConnection", "phase": 1, "status": "present", "native": "incomingChannel"},
+        {"method": "OnOutgoingConnectionResult", "phase": 1, "status": "present", "native": "openLEChannel response"}
+      ]
+    },
+    "org.chromium.bluetooth.SocketManager": {
+      "source": "service/src/iface_bluetooth.rs",
+      "methods": [
+        {"method": "RegisterCallback", "phase": 1, "status": "partial", "native": "XPC event stream"},
+        {"method": "UnregisterCallback", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
+        {"method": "ListenUsingInsecureL2capChannel", "phase": 2, "status": "deferred"},
+        {"method": "ListenUsingInsecureL2capLeChannel", "phase": 1, "status": "present", "native": "listenLEChannel secure=false"},
+        {"method": "ListenUsingL2capChannel", "phase": 2, "status": "deferred"},
+        {"method": "ListenUsingL2capLeChannel", "phase": 1, "status": "present", "native": "listenLEChannel secure=true"},
+        {"method": "ListenUsingInsecureRfcommWithServiceRecord", "phase": 2, "status": "deferred"},
+        {"method": "ListenUsingRfcomm", "phase": 2, "status": "deferred"},
+        {"method": "ListenUsingRfcommWithServiceRecord", "phase": 2, "status": "deferred"},
+        {"method": "CreateInsecureL2capChannel", "phase": 2, "status": "deferred"},
+        {"method": "CreateInsecureL2capLeChannel", "phase": 1, "status": "present", "native": "openLEChannel secure=false"},
+        {"method": "CreateL2capChannel", "phase": 2, "status": "deferred"},
+        {"method": "CreateL2capLeChannel", "phase": 1, "status": "present", "native": "openLEChannel secure=true"},
+        {"method": "CreateInsecureRfcommSocketToServiceRecord", "phase": 2, "status": "deferred"},
+        {"method": "CreateRfcommSocketToServiceRecord", "phase": 2, "status": "deferred"},
+        {"method": "Accept", "phase": 1, "status": "partial", "native": "incomingChannel auto-accepted by listener; separate accept/reject absent"},
+        {"method": "Close", "phase": 1, "status": "present", "native": "closeLEChannel, unlistenLEChannel"}
+      ],
+      "host_test_examples": [
+        "creditChannelSegmentationAndFlowControl"
+      ]
+    },
+    "org.chromium.bluetooth.Suspend": {
+      "source": "service/src/iface_bluetooth.rs",
+      "methods": [
+        {"method": "RegisterCallback", "phase": 1, "status": "partial", "native": "XPC events"},
+        {"method": "UnregisterCallback", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
+        {"method": "Suspend", "phase": 1, "status": "present", "native": "suspend"},
+        {"method": "Resume", "phase": 1, "status": "present", "native": "resume"}
+      ],
+      "host_test_examples": [
+        "suspendRetainsScanAdvertisingAndBatteryProviderLeases"
+      ]
+    },
+    "org.chromium.bluetooth.SuspendCallback": {
+      "source": "service/src/iface_bluetooth.rs",
+      "methods": [
+        {"method": "OnCallbackRegistered", "phase": 1, "status": "partial", "native": "session initial adapter event"},
+        {"method": "OnSuspendReady", "phase": 1, "status": "present", "native": "suspended"},
+        {"method": "OnResumed", "phase": 1, "status": "present", "native": "suspended"}
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothQALegacy": {
+      "source": "service/src/iface_bluetooth.rs",
+      "methods": [
+        {"method": "GetConnectable", "phase": 1, "status": "missing"},
+        {"method": "SetConnectable", "phase": 1, "status": "missing"},
+        {"method": "GetAlias", "phase": 1, "status": "missing"},
+        {"method": "GetModalias", "phase": 1, "status": "missing"},
+        {"method": "GetHIDReport", "phase": 1, "status": "missing"},
+        {"method": "SetHIDReport", "phase": 1, "status": "missing"},
+        {"method": "SendHIDData", "phase": 1, "status": "missing"}
+      ]
+    },
+    "org.chromium.bluetooth.AdminPolicyCallback": {
+      "source": "service/src/iface_bluetooth_admin.rs",
+      "methods": [
+        {"method": "OnServiceAllowlistChanged", "phase": 1, "status": "missing"},
+        {"method": "OnDevicePolicyEffectChanged", "phase": 1, "status": "missing"}
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothAdmin": {
+      "source": "service/src/iface_bluetooth_admin.rs",
+      "methods": [
+        {"method": "IsServiceAllowed", "phase": 1, "status": "missing"},
+        {"method": "SetAllowedServices", "phase": 1, "status": "missing"},
+        {"method": "GetAllowedServices", "phase": 1, "status": "missing"},
+        {"method": "GetDevicePolicyEffect", "phase": 1, "status": "missing"},
+        {"method": "RegisterAdminPolicyCallback", "phase": 1, "status": "missing"},
+        {"method": "UnregisterAdminPolicyCallback", "phase": 1, "status": "missing"}
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothGattCallback": {
+      "source": "service/src/iface_bluetooth_gatt.rs",
+      "methods": [
+        {"method": "OnClientRegistered", "phase": 1, "status": "partial", "native": "session initial adapter event"},
+        {"method": "OnClientConnectionState", "phase": 1, "status": "present", "native": "connected, disconnected"},
+        {"method": "OnPhyUpdate", "phase": 1, "status": "partial", "native": "setPHY response; unsolicited update not exposed"},
+        {"method": "OnPhyRead", "phase": 1, "status": "present", "native": "readPHY result"},
+        {"method": "OnSearchComplete", "phase": 1, "status": "present", "native": "discovery responses"},
+        {"method": "OnCharacteristicRead", "phase": 1, "status": "present", "native": "read response"},
+        {"method": "OnCharacteristicWrite", "phase": 1, "status": "present", "native": "write response"},
+        {"method": "OnExecuteWrite", "phase": 1, "status": "present", "native": "reliableWrite response"},
+        {"method": "OnDescriptorRead", "phase": 1, "status": "present", "native": "read response"},
+        {"method": "OnDescriptorWrite", "phase": 1, "status": "present", "native": "write response"},
+        {"method": "OnNotify", "phase": 1, "status": "present", "native": "value"},
+        {"method": "OnReadRemoteRssi", "phase": 1, "status": "present", "native": "readRSSI response"},
+        {"method": "OnConfigureMtu", "phase": 1, "status": "present", "native": "exchangeMTU response"},
+        {"method": "OnConnectionUpdated", "phase": 1, "status": "partial", "native": "updateConnection response; unsolicited update not exposed"},
+        {"method": "OnServiceChanged", "phase": 1, "status": "partial", "native": "value indication and instance invalidation; explicit typed daemon invalidation absent"}
+      ],
+      "host_test_examples": [
+        "gattDiscoveryAndConcurrentRoles"
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothGattServerCallback": {
+      "source": "service/src/iface_bluetooth_gatt.rs",
+      "methods": [
+        {"method": "OnServerRegistered", "phase": 1, "status": "partial", "native": "session initial adapter event"},
+        {"method": "OnServerConnectionState", "phase": 1, "status": "present", "native": "connected, disconnected"},
+        {"method": "OnServiceAdded", "phase": 1, "status": "present", "native": "publish response"},
+        {"method": "OnServiceRemoved", "phase": 1, "status": "present", "native": "unpublish response"},
+        {"method": "OnCharacteristicReadRequest", "phase": 1, "status": "present", "native": "serverRead"},
+        {"method": "OnDescriptorReadRequest", "phase": 1, "status": "present", "native": "serverRead"},
+        {"method": "OnCharacteristicWriteRequest", "phase": 1, "status": "present", "native": "serverWrite"},
+        {"method": "OnDescriptorWriteRequest", "phase": 1, "status": "present", "native": "serverWrite"},
+        {"method": "OnExecuteWrite", "phase": 1, "status": "present", "native": "serverWrite prepared"},
+        {"method": "OnNotificationSent", "phase": 1, "status": "present", "native": "notify response"},
+        {"method": "OnMtuChanged", "phase": 1, "status": "partial", "native": "exchangeMTU response; no unsolicited server MTU event"},
+        {"method": "OnPhyUpdate", "phase": 1, "status": "partial", "native": "setPHY response"},
+        {"method": "OnPhyRead", "phase": 1, "status": "present", "native": "readPHY response"},
+        {"method": "OnConnectionUpdated", "phase": 1, "status": "partial", "native": "updateConnection response"},
+        {"method": "OnSubrateChange", "phase": 1, "status": "missing"}
+      ],
+      "host_test_examples": [
+        "invalidAttributeReturnsATTError",
+        "gattDiscoveryAndConcurrentRoles"
+      ]
+    },
+    "org.chromium.bluetooth.ScannerCallback": {
+      "source": "service/src/iface_bluetooth_gatt.rs",
+      "methods": [
+        {"method": "OnScannerRegistered", "phase": 1, "status": "partial", "native": "scan lease accepted via request result"},
+        {"method": "OnScanResult", "phase": 1, "status": "present", "native": "advertisement"},
+        {"method": "OnAdvertisementFound", "phase": 1, "status": "missing"},
+        {"method": "OnAdvertisementLost", "phase": 1, "status": "missing"},
+        {"method": "OnSuspendModeChange", "phase": 1, "status": "present", "native": "suspended"}
+      ]
+    },
+    "org.chromium.bluetooth.AdvertisingSetCallback": {
+      "source": "service/src/iface_bluetooth_gatt.rs",
+      "methods": [
+        {"method": "OnAdvertisingSetStarted", "phase": 1, "status": "present", "native": "createAdvertisingSet response"},
+        {"method": "OnOwnAddressRead", "phase": 1, "status": "missing"},
+        {"method": "OnAdvertisingSetStopped", "phase": 1, "status": "present", "native": "advertisingStopped, removeAdvertisingSet response"},
+        {"method": "OnAdvertisingEnabled", "phase": 1, "status": "present", "native": "enableAdvertisingSet response"},
+        {"method": "OnAdvertisingDataSet", "phase": 1, "status": "present", "native": "setAdvertisingData response"},
+        {"method": "OnScanResponseDataSet", "phase": 1, "status": "present", "native": "setAdvertisingData response"},
+        {"method": "OnAdvertisingParametersUpdated", "phase": 1, "status": "present", "native": "updateAdvertisingParameters response"},
+        {"method": "OnPeriodicAdvertisingParametersUpdated", "phase": 1, "status": "present", "native": "configurePeriodicAdvertising response"},
+        {"method": "OnPeriodicAdvertisingDataSet", "phase": 1, "status": "present", "native": "configurePeriodicAdvertising response"},
+        {"method": "OnPeriodicAdvertisingEnabled", "phase": 1, "status": "present", "native": "enablePeriodicAdvertising response"},
+        {"method": "OnSuspendModeChange", "phase": 1, "status": "present", "native": "suspended"}
+      ],
+      "host_test_examples": [
+        "suspendRetainsScanAdvertisingAndBatteryProviderLeases"
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothGatt": {
+      "source": "service/src/iface_bluetooth_gatt.rs",
+      "methods": [
+        {"method": "IsMsftSupported", "phase": 1, "status": "missing"},
+        {"method": "RegisterScannerCallback", "phase": 1, "status": "partial", "native": "XPC events"},
+        {"method": "UnregisterScannerCallback", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
+        {"method": "RegisterScanner", "phase": 1, "status": "partial", "native": "one scan lease per session"},
+        {"method": "UnregisterScanner", "phase": 1, "status": "partial", "native": "stopScan or session cleanup"},
+        {"method": "StartScan", "phase": 1, "status": "present", "native": "filteredScan, startScan"},
+        {"method": "StopScan", "phase": 1, "status": "present", "native": "stopScan"},
+        {"method": "GetScanSuspendMode", "phase": 1, "status": "partial", "native": "suspended event"},
+        {"method": "RegisterAdvertiserCallback", "phase": 1, "status": "partial", "native": "XPC event stream"},
+        {"method": "UnregisterAdvertiserCallback", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
+        {"method": "StartAdvertisingSet", "phase": 1, "status": "present", "native": "createAdvertisingSet"},
+        {"method": "StopAdvertisingSet", "phase": 1, "status": "present", "native": "removeAdvertisingSet"},
+        {"method": "GetOwnAddress", "phase": 1, "status": "missing"},
+        {"method": "EnableAdvertisingSet", "phase": 1, "status": "present", "native": "enableAdvertisingSet"},
+        {"method": "SetAdvertisingData", "phase": 1, "status": "present", "native": "setAdvertisingData"},
+        {"method": "SetRawAdvertisingData", "phase": 1, "status": "present", "native": "setAdvertisingData"},
+        {"method": "SetScanResponseData", "phase": 1, "status": "present", "native": "setAdvertisingData"},
+        {"method": "SetAdvertisingParameters", "phase": 1, "status": "present", "native": "updateAdvertisingParameters"},
+        {"method": "SetPeriodicAdvertisingParameters", "phase": 1, "status": "present", "native": "configurePeriodicAdvertising"},
+        {"method": "SetPeriodicAdvertisingData", "phase": 1, "status": "present", "native": "configurePeriodicAdvertising"},
+        {"method": "SetPeriodicAdvertisingEnable", "phase": 1, "status": "present", "native": "enablePeriodicAdvertising"},
+        {"method": "RegisterClient", "phase": 1, "status": "partial", "native": "XPC session implicit registration"},
+        {"method": "UnregisterClient", "phase": 1, "status": "partial", "native": "XPC connection cleanup"},
+        {"method": "ClientConnect", "phase": 1, "status": "present", "native": "connect, startBackgroundConnection"},
+        {"method": "ClientDisconnect", "phase": 1, "status": "present", "native": "disconnect"},
+        {"method": "RefreshDevice", "phase": 1, "status": "partial", "native": "rediscovery; no explicit cache refresh API"},
+        {"method": "DiscoverServices", "phase": 1, "status": "present", "native": "discoverServices, discoverIncludedServices, discoverCharacteristics, discoverDescriptors"},
+        {"method": "DiscoverServiceByUuid", "phase": 1, "status": "present", "native": "discoverServices"},
+        {"method": "BtifGattcDiscoverServiceByUuid", "phase": 1, "status": "present", "native": "discoverServices"},
+        {"method": "ReadCharacteristic", "phase": 1, "status": "present", "native": "read"},
+        {"method": "ReadUsingCharacteristicUuid", "phase": 1, "status": "present", "native": "readByType"},
+        {"method": "WriteCharacteristic", "phase": 1, "status": "present", "native": "write"},
+        {"method": "ReadDescriptor", "phase": 1, "status": "present", "native": "read"},
+        {"method": "WriteDescriptor", "phase": 1, "status": "present", "native": "write"},
+        {"method": "RegisterForNotification", "phase": 1, "status": "present", "native": "subscribe"},
+        {"method": "BeginReliableWrite", "phase": 1, "status": "partial", "native": "atomic reliableWrite request"},
+        {"method": "EndReliableWrite", "phase": 1, "status": "partial", "native": "atomic reliableWrite or cancellation"},
+        {"method": "ReadRemoteRssi", "phase": 1, "status": "present", "native": "readRSSI"},
+        {"method": "ConfigureMtu", "phase": 1, "status": "present", "native": "exchangeMTU"},
+        {"method": "ConnectionParameterUpdate", "phase": 1, "status": "present", "native": "updateConnection"},
+        {"method": "ClientSetPreferredPhy", "phase": 1, "status": "present", "native": "setPHY"},
+        {"method": "ClientReadPhy", "phase": 1, "status": "present", "native": "readPHY"},
+        {"method": "RegisterServer", "phase": 1, "status": "partial", "native": "XPC session implicit registration"},
+        {"method": "UnregisterServer", "phase": 1, "status": "partial", "native": "XPC session cleanup"},
+        {"method": "ServerConnect", "phase": 1, "status": "present", "native": "connect"},
+        {"method": "ServerDisconnect", "phase": 1, "status": "present", "native": "disconnect"},
+        {"method": "AddService", "phase": 1, "status": "present", "native": "publish"},
+        {"method": "RemoveService", "phase": 1, "status": "present", "native": "unpublish"},
+        {"method": "ClearServices", "phase": 1, "status": "partial", "native": "unpublish per handle or close session"},
+        {"method": "SendResponse", "phase": 1, "status": "present", "native": "respond"},
+        {"method": "SendNotification", "phase": 1, "status": "present", "native": "notify"},
+        {"method": "ServerSetPreferredPhy", "phase": 1, "status": "present", "native": "setPHY"},
+        {"method": "ServerReadPhy", "phase": 1, "status": "present", "native": "readPHY"}
+      ],
+      "host_test_examples": [
+        "gattDiscoveryAndConcurrentRoles",
+        "connectSuspendsAndRestoresScan",
+        "signedWritesPersistAndRejectReplay"
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothMediaCallback": {
+      "source": "service/src/iface_bluetooth_media.rs",
+      "methods": [
+        {"method": "OnBluetoothAudioDeviceAdded", "phase": 2, "status": "deferred"},
+        {"method": "OnBluetoothAudioDeviceRemoved", "phase": 2, "status": "deferred"},
+        {"method": "OnAbsoluteVolumeSupportedChanged", "phase": 2, "status": "deferred"},
+        {"method": "OnAbsoluteVolumeChanged", "phase": 2, "status": "deferred"},
+        {"method": "OnHfpVolumeChanged", "phase": 2, "status": "deferred"},
+        {"method": "OnHfpAudioDisconnected", "phase": 2, "status": "deferred"},
+        {"method": "OnHfpDebugDump", "phase": 2, "status": "deferred"},
+        {"method": "OnLeaGroupConnected", "phase": 2, "status": "deferred"},
+        {"method": "OnLeaGroupDisconnected", "phase": 2, "status": "deferred"},
+        {"method": "OnLeaGroupStatus", "phase": 2, "status": "deferred"},
+        {"method": "OnLeaGroupNodeStatus", "phase": 2, "status": "deferred"},
+        {"method": "OnLeaAudioConf", "phase": 2, "status": "deferred"},
+        {"method": "OnLeaUnicastMonitorModeStatus", "phase": 2, "status": "deferred"},
+        {"method": "OnLeaGroupStreamStatus", "phase": 2, "status": "deferred"},
+        {"method": "OnLeaVcConnected", "phase": 2, "status": "deferred"},
+        {"method": "OnLeaGroupVolumeChanged", "phase": 2, "status": "deferred"}
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothMedia": {
+      "source": "service/src/iface_bluetooth_media.rs",
+      "methods": [
+        {"method": "RegisterCallback", "phase": 2, "status": "deferred"},
+        {"method": "Initialize", "phase": 2, "status": "deferred"},
+        {"method": "IsInitialized", "phase": 2, "status": "deferred"},
+        {"method": "Cleanup", "phase": 2, "status": "deferred"},
+        {"method": "Connect", "phase": 2, "status": "deferred"},
+        {"method": "Disconnect", "phase": 2, "status": "deferred"},
+        {"method": "ConnectLeaGroupByMemberAddress", "phase": 2, "status": "deferred"},
+        {"method": "DisconnectLeaGroupByMemberAddress", "phase": 2, "status": "deferred"},
+        {"method": "ConnectLea", "phase": 2, "status": "deferred"},
+        {"method": "DisconnectLea", "phase": 2, "status": "deferred"},
+        {"method": "ConnectVc", "phase": 2, "status": "deferred"},
+        {"method": "DisconnectVc", "phase": 2, "status": "deferred"},
+        {"method": "ConnectCsis", "phase": 2, "status": "deferred"},
+        {"method": "DisconnectCsis", "phase": 2, "status": "deferred"},
+        {"method": "SetActiveDevice", "phase": 2, "status": "deferred"},
+        {"method": "ResetActiveDevice", "phase": 2, "status": "deferred"},
+        {"method": "SetHfpActiveDevice", "phase": 2, "status": "deferred"},
+        {"method": "SetAudioConfig", "phase": 2, "status": "deferred"},
+        {"method": "SetVolume", "phase": 2, "status": "deferred"},
+        {"method": "SetHfpVolume", "phase": 2, "status": "deferred"},
+        {"method": "StartAudioRequest", "phase": 2, "status": "deferred"},
+        {"method": "GetA2dpAudioStarted", "phase": 2, "status": "deferred"},
+        {"method": "StopAudioRequest", "phase": 2, "status": "deferred"},
+        {"method": "StartScoCall", "phase": 2, "status": "deferred"},
+        {"method": "GetHfpAudioFinalCodecs", "phase": 2, "status": "deferred"},
+        {"method": "StopScoCall", "phase": 2, "status": "deferred"},
+        {"method": "GetPresentationPosition", "phase": 2, "status": "deferred"},
+        {"method": "SetPlayerPlaybackStatus", "phase": 2, "status": "deferred"},
+        {"method": "SetPlayerPosition", "phase": 2, "status": "deferred"},
+        {"method": "SetPlayerMetadata", "phase": 2, "status": "deferred"},
+        {"method": "TriggerDebugDump", "phase": 2, "status": "deferred"},
+        {"method": "GroupSetActive", "phase": 2, "status": "deferred"},
+        {"method": "HostStartAudioRequest", "phase": 2, "status": "deferred"},
+        {"method": "HostStopAudioRequest", "phase": 2, "status": "deferred"},
+        {"method": "PeerStartAudioRequest", "phase": 2, "status": "deferred"},
+        {"method": "PeerStopAudioRequest", "phase": 2, "status": "deferred"},
+        {"method": "GetHostPcmConfig", "phase": 2, "status": "deferred"},
+        {"method": "GetPeerPcmConfig", "phase": 2, "status": "deferred"},
+        {"method": "GetHostStreamStarted", "phase": 2, "status": "deferred"},
+        {"method": "GetPeerStreamStarted", "phase": 2, "status": "deferred"},
+        {"method": "SourceMetadataChanged", "phase": 2, "status": "deferred"},
+        {"method": "SinkMetadataChanged", "phase": 2, "status": "deferred"},
+        {"method": "GetUnicastMonitorModeStatus", "phase": 2, "status": "deferred"},
+        {"method": "GetGroupStreamStatus", "phase": 2, "status": "deferred"},
+        {"method": "GetGroupStatus", "phase": 2, "status": "deferred"},
+        {"method": "SetGroupVolume", "phase": 2, "status": "deferred"}
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothQA": {
+      "source": "service/src/iface_bluetooth_qa.rs",
+      "methods": [
+        {"method": "RegisterQACallback", "phase": 1, "status": "missing"},
+        {"method": "UnregisterQACallback", "phase": 1, "status": "missing"},
+        {"method": "AddMediaPlayer", "phase": 2, "status": "deferred"},
+        {"method": "RfcommSendMsc", "phase": 2, "status": "deferred"},
+        {"method": "FetchDiscoverableMode", "phase": 1, "status": "missing"},
+        {"method": "FetchConnectable", "phase": 1, "status": "missing"},
+        {"method": "SetConnectable", "phase": 1, "status": "missing"},
+        {"method": "FetchAlias", "phase": 1, "status": "missing"},
+        {"method": "GetModalias", "phase": 1, "status": "missing"},
+        {"method": "GetHIDReport", "phase": 1, "status": "missing"},
+        {"method": "SetHIDReport", "phase": 1, "status": "missing"},
+        {"method": "SendHIDData", "phase": 1, "status": "missing"},
+        {"method": "SendHIDVirtualUnplug", "phase": 2, "status": "deferred"}
+      ]
+    },
+    "org.chromium.bluetooth.QACallback": {
+      "source": "service/src/iface_bluetooth_qa.rs",
+      "methods": [
+        {"method": "OnFetchDiscoverableModeComplete", "phase": 1, "status": "missing"},
+        {"method": "OnFetchConnectableComplete", "phase": 1, "status": "missing"},
+        {"method": "OnSetConnectableComplete", "phase": 1, "status": "missing"},
+        {"method": "OnFetchAliasComplete", "phase": 1, "status": "missing"},
+        {"method": "OnGetHIDReportComplete", "phase": 1, "status": "missing"},
+        {"method": "OnSetHIDReportComplete", "phase": 1, "status": "missing"},
+        {"method": "OnSendHIDDataComplete", "phase": 1, "status": "missing"},
+        {"method": "OnSendHIDVirtualUnplugComplete", "phase": 2, "status": "deferred"}
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothTelephonyCallback": {
+      "source": "service/src/iface_bluetooth_telephony.rs",
+      "methods": [
+        {"method": "OnTelephonyEvent", "phase": 2, "status": "deferred"}
+      ]
+    },
+    "org.chromium.bluetooth.BluetoothTelephony": {
+      "source": "service/src/iface_bluetooth_telephony.rs",
+      "methods": [
+        {"method": "RegisterTelephonyCallback", "phase": 2, "status": "deferred"},
+        {"method": "SetNetworkAvailable", "phase": 2, "status": "deferred"},
+        {"method": "SetRoaming", "phase": 2, "status": "deferred"},
+        {"method": "SetSignalStrength", "phase": 2, "status": "deferred"},
+        {"method": "SetBatteryLevel", "phase": 2, "status": "deferred"},
+        {"method": "SetPhoneOpsEnabled", "phase": 2, "status": "deferred"},
+        {"method": "SetMpsQualificationEnabled", "phase": 2, "status": "deferred"},
+        {"method": "IncomingCall", "phase": 2, "status": "deferred"},
+        {"method": "DialingCall", "phase": 2, "status": "deferred"},
+        {"method": "AnswerCall", "phase": 2, "status": "deferred"},
+        {"method": "HangupCall", "phase": 2, "status": "deferred"},
+        {"method": "SetMemoryCall", "phase": 2, "status": "deferred"},
+        {"method": "SetLastCall", "phase": 2, "status": "deferred"},
+        {"method": "ReleaseHeld", "phase": 2, "status": "deferred"},
+        {"method": "ReleaseActiveAcceptHeld", "phase": 2, "status": "deferred"},
+        {"method": "HoldActiveAcceptHeld", "phase": 2, "status": "deferred"},
+        {"method": "AudioConnect", "phase": 2, "status": "deferred"},
+        {"method": "AudioDisconnect", "phase": 2, "status": "deferred"}
+      ]
+    },
+    "org.chromium.bluetooth.Logging": {
+      "source": "service/src/iface_logging.rs",
+      "methods": [
+        {"method": "IsDebugEnabled", "phase": 1, "status": "partial", "native": "controllerDiagnostics.capturePath"},
+        {"method": "SetDebugLogging", "phase": 1, "status": "partial", "native": "setHCICapture; log-level policy separate"},
+        {"method": "SetLogLevel", "phase": 1, "status": "missing"},
+        {"method": "GetLogLevel", "phase": 1, "status": "missing"}
+      ]
+    }
+  },
+  "legacy_acceptance": {
+    "btutil": "host and protocol tests pass; real target not verified",
+    "bond_migration": "importsLegacyBondAndCCCD; target persistent restart pending",
+    "authenticated_reconnect": "pairedSecurityManagers and host HID bond gating; reboot with physical keyboard/mouse pending",
+    "service_changed": "ATT database revision and HOGP rediscovery implemented; independent peer pending",
+    "driver": "USB HCI and IOKit notification ownership tests; physical controller pending",
+    "framework": "version 3 instance-aware PAL and framework mock tests; target image pending"
+  }
+}
