@@ -105,6 +105,7 @@ public actor LocalGATTDatabase {
     private var definitionRevision: UInt64 = 0
     private var systemHandles: (changed: UInt16, features: UInt16, hash: UInt16, supported: UInt16)?
     private let systemOwner = UUID()
+    private var deviceNameHandle: UInt16?
 
     public init() {}
 
@@ -170,10 +171,11 @@ public actor LocalGATTDatabase {
     /// Install mandatory GAP and GATT services before admitting applications.
     public func installSystemServices(name: String) throws {
         guard systemHandles == nil else { return }
-        _ = try register(owner: systemOwner, service: .init(uuid: .bit16(0x1800), characteristics: [
+        let gap = try register(owner: systemOwner, service: .init(uuid: .bit16(0x1800), characteristics: [
             .init(uuid: .bit16(0x2a00), properties: 2, permissions: 1, value: Data(name.utf8.prefix(248))),
             .init(uuid: .bit16(0x2a01), properties: 2, permissions: 1, value: Data([0, 0]))
         ]))
+        deviceNameHandle = gap.characteristics[0]
         let gatt = try register(owner: systemOwner, service: .init(uuid: .bit16(0x1801), characteristics: [
             .init(uuid: .bit16(0x2a05), properties: 0x20, permissions: 0, value: Data([1, 0, 0xff, 0xff])),
             .init(uuid: .bit16(0x2b29), properties: 0x0a, permissions: 3, value: Data([0])),
@@ -181,6 +183,11 @@ public actor LocalGATTDatabase {
             .init(uuid: .bit16(0x2b3a), properties: 2, permissions: 1, value: Data([1]))
         ]))
         systemHandles = (gatt.characteristics[0], gatt.characteristics[1], gatt.characteristics[2], gatt.characteristics[3])
+    }
+
+    public func setDeviceName(_ name: String) throws {
+        guard let handle = deviceNameHandle else { throw BluetoothHostError.unavailable }
+        try update(owner: systemOwner, handle: handle, value: Data(name.utf8))
     }
 
     public func serviceChangedHandle() -> UInt16? { systemHandles?.changed }
