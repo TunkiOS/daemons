@@ -235,12 +235,21 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case capturePath(String?)
 }
 
+/// Unsolicited controller updates for a link.
+public enum IPCLinkUpdate: Codable, Sendable, Equatable {
+    case parameters(status: UInt8, interval: UInt16, latency: UInt16, timeout: UInt16)
+    case phy(status: UInt8, tx: UInt8, rx: UInt8)
+    case dataLength(txOctets: UInt16, txTime: UInt16, rxOctets: UInt16, rxTime: UInt16)
+    case subrate(status: UInt8, factor: UInt16, latency: UInt16, continuation: UInt16, timeout: UInt16)
+}
+
 public enum IPCEvent: Codable, Sendable, Equatable {
     case adapter(IPCAdapter?)
     case adapters([IPCManagedAdapter])
     case advertisement(peer: String, data: Data, rssi: Int8?, name: String?, eventType: UInt16, sid: UInt8?)
     case connected(IPCLink)
     case disconnected(connection: UUID, reason: UInt8)
+    case linkUpdated(connection: UUID, update: IPCLinkUpdate)
     case security(connection: UUID, encrypted: Bool, authenticated: Bool, secureConnections: Bool, keySize: UInt8)
     case value(connection: UUID, handle: UInt16, data: Data, indication: Bool)
     case databaseChanged(connection: UUID)
