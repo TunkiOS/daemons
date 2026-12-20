@@ -71,3 +71,27 @@ private actor ATTLoopback {
     }
     await a.close(); await b.close()
 }
+
+private actor SubscriptionWrites {
+    var configurations: [UInt16] = []
+    func record(_ configuration: UInt16) { configurations.append(configuration) }
+}
+
+@Test func remoteCCCDIsSharedAcrossClientLeases() async throws {
+    let writes = SubscriptionWrites()
+    let subscriptions = RemoteSubscriptions { _, configuration in await writes.record(configuration) }
+    let characteristic = RemoteGATTCharacteristic(uuid: .bit16(0x2a37), declarationHandle: 1, valueHandle: 2, endHandle: 3, properties: 0x30)
+    await subscriptions.remember(characteristic, descriptors: [.init(uuid: .bit16(0x2902), handle: 3)])
+    let first = UUID(), second = UUID(), third = UUID()
+    try await subscriptions.subscribe(owner: first, descriptor: 3, configuration: 1)
+    try await subscriptions.subscribe(owner: second, descriptor: 3, configuration: 1)
+    try await subscriptions.subscribe(owner: third, descriptor: 3, configuration: 2)
+    #expect(await subscriptions.recipients(handle: 2) == [first, second, third])
+    await subscriptions.unsubscribe(owner: first)
+    #expect(await subscriptions.recipients(handle: 2) == [second, third])
+    await subscriptions.unsubscribe(owner: second)
+    try await subscriptions.subscribe(owner: third, descriptor: 3, configuration: 0)
+    #expect(await subscriptions.recipients(handle: 2).isEmpty)
+    #expect(await writes.configurations == [1, 3, 2, 0])
+    await subscriptions.close()
+}
