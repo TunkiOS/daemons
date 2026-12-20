@@ -202,6 +202,16 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case monitorBattery(connection: UUID)
     case batteryInfo(peer: String)
     case reportBattery(peer: String, source: String, percentage: UInt8)
+    case setBatteryCallback(enabled: Bool)
+    case registerBatteryProvider
+    case unregisterBatteryProvider
+    case removeBatteryInfo(peer: String, source: String)
+    case refreshBatteryProviders
+    case getAllowedServices
+    case setAllowedServices(services: [String])
+    case isServiceAllowed(uuid: String)
+    case devicePolicyEffect(peer: String)
+    case setAdminCallback(enabled: Bool)
     case controllerDiagnostics
     case setHCICapture(enabled: Bool)
     case updateConnection(connection: UUID, intervalMin: UInt16, intervalMax: UInt16, latency: UInt16, timeout: UInt16)
@@ -231,6 +241,9 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case phy(tx: UInt8, rx: UInt8)
     case enhancedBearers(Int)
     case batteries([IPCBatteryInfo])
+    case allowedServices([String])
+    case serviceAllowed(Bool)
+    case devicePolicyEffect(IPCDevicePolicyEffect?)
     case diagnostics(IPCControllerDiagnostics)
     case capturePath(String?)
 }
@@ -261,6 +274,10 @@ public enum IPCEvent: Codable, Sendable, Equatable {
     case advertisingStopped(handle: UInt8, status: UInt8, completedEvents: UInt8)
     case suspended(Bool)
     case battery(IPCBatteryInfo)
+    case batteryInfoChanged(peer: String, readings: [IPCBatteryInfo])
+    case refreshBatteryInfo
+    case allowedServicesChanged([String])
+    case devicePolicyEffectChanged(peer: String, effect: IPCDevicePolicyEffect)
 }
 
 /// Privileged HCI traffic statistics and capture state.
@@ -276,6 +293,16 @@ public struct IPCControllerDiagnostics: Codable, Equatable, Sendable {
                 resets: UInt64, overflows: UInt64, capturePath: String?) {
         self.commandsSent = commandsSent; self.aclSent = aclSent; self.eventsReceived = eventsReceived
         self.aclReceived = aclReceived; self.resets = resets; self.overflows = overflows; self.capturePath = capturePath
+    }
+}
+
+public struct IPCDevicePolicyEffect: Codable, Sendable, Equatable {
+    public let blockedServices: [String]
+    public let affected: Bool
+
+    public init(blockedServices: [String], affected: Bool) {
+        self.blockedServices = blockedServices
+        self.affected = affected
     }
 }
 
