@@ -193,7 +193,7 @@ private actor PeerSession {
 
     private static func usesHost(_ request: IPCRequest) -> Bool {
         switch request {
-        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed, .getLogLevel, .setLogLevel, .getDebugLogging, .setDebugLogging, .setManagerCallback: false
+        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed, .getLogLevel, .setLogLevel, .getDebugLogging, .setDebugLogging, .setManagerCallback, .setTabletMode, .getTabletMode: false
         default: true
         }
     }
@@ -249,6 +249,11 @@ private actor PeerSession {
             managerCallbackEnabled = enabled
             if enabled { peer.send(IPCEvent.adapters(await registry.snapshot().map(Self.managedAdapter)), event: true) }
             return .success
+        case .getTabletMode: return .tabletMode(await registry.tabletMode)
+        case .setTabletMode(let enabled):
+            try requirePrivilege()
+            try await registry.setTabletMode(enabled)
+            return .success
         case .getLogLevel: return .logLevel(BluetoothLogging.shared.level.rawValue)
         case .getDebugLogging: return .debugLogging(BluetoothLogging.shared.level == .debug)
         case .setLogLevel(let level):
@@ -274,7 +279,7 @@ private actor PeerSession {
         let owner = self.owner
         func gatt(_ id: UUID) async throws -> HostGATTClient { try await host.client(owner: owner, connection: id) }
         switch request {
-        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed, .getLogLevel, .setLogLevel, .getDebugLogging, .setDebugLogging, .setManagerCallback: throw BluetoothHostError.invalidParameter
+        case .status, .listAdapters, .selectAdapter, .setAdapterEnabled, .setDefaultAdapter, .getAllowedServices, .setAllowedServices, .isServiceAllowed, .getLogLevel, .setLogLevel, .getDebugLogging, .setDebugLogging, .setManagerCallback, .setTabletMode, .getTabletMode: throw BluetoothHostError.invalidParameter
         case .startScan(let services, let duplicates):
             try await host.startScan(owner: owner, services: try services.map(Self.uuid), duplicates: duplicates)
         case .filteredScan(let filter, let active, let duplicates):
@@ -311,7 +316,7 @@ private actor PeerSession {
             return .link(Self.link(try await host.pair(owner: owner, peer: try BluetoothPeer(peer), options: options, systemHID: systemHID)))
         case .removeBond(let peer): try requirePrivilege(); try await host.removeBond(try BluetoothPeer(peer))
         case .listBonds: try requirePrivilege(); return .peers(await host.bondedPeers().map(\.description))
-        case .exchangeMTU(let id): return .mtu(try await gatt(id).bearer.exchangeMTU())
+        case .exchangeMTU(let id): return .mtu(try await host.exchangeMTU(owner: owner, connection: id))
         case .readRSSI(let id): return .rssi(try await host.readRSSI(owner: owner, connection: id))
         case .refreshDevice(let id): try await host.refreshDevice(owner: owner, connection: id)
         case .discoverServices(let id, let primary, let uuid):
@@ -342,6 +347,7 @@ private actor PeerSession {
             let registration = try await host.publish(owner: owner, service: Self.definition(service), handler: handler)
             return .registration(IPCRegistration(handle: registration.handle, endHandle: registration.endHandle, characteristics: registration.characteristics, descriptors: registration.descriptors, includedServices: registration.includedServices))
         case .unpublish(let handle): try await host.unpublish(owner: owner, handle: handle)
+        case .clearServices: try await host.clearServices(owner: owner)
         case .advertise(let data, let scanResponse, let connectable): try await host.advertise(owner: owner, data: data, scanResponse: scanResponse, connectable: connectable)
         case .stopAdvertising: try await host.stopAdvertising(owner: owner)
         case .notify(let connection, let handle, let value, let confirm): try await host.notify(owner: owner, handle: handle, value: value, connection: connection, confirm: confirm)
@@ -513,6 +519,7 @@ private actor PeerSession {
         case .connected(let link): peer.send(IPCEvent.connected(Self.link(link)), event: true)
         case .disconnected(let id, let reason): peer.send(IPCEvent.disconnected(connection: id, reason: reason), event: true)
         case .linkUpdated(let id, let update): peer.send(IPCEvent.linkUpdated(connection: id, update: Self.linkUpdate(update)), event: true)
+        case .mtuChanged(let id, let mtu): peer.send(IPCEvent.mtuChanged(connection: id, mtu: mtu), event: true)
         case .security(let id, let value): peer.send(IPCEvent.security(connection: id, encrypted: value.encrypted, authenticated: value.authenticated, secureConnections: value.secureConnections, keySize: value.keySize), event: true)
         case .value(let id, let value): peer.send(IPCEvent.value(connection: id, handle: value.handle, data: value.value, indication: value.indication), event: true)
         case .databaseChanged(let id): peer.send(IPCEvent.databaseChanged(connection: id), event: true)
