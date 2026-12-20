@@ -20,6 +20,11 @@ public struct HIDDeviceDefinition: Sendable {
 
 public typealias HIDDeviceFactory = @Sendable (HIDDeviceDefinition, @escaping @Sendable (UInt8, UInt8, Data) async throws -> Void) async throws -> any HIDDevice
 
+/// Persistent bond or in-progress pairing state of an LE peer.
+public enum BluetoothBondState: String, Sendable {
+    case notBonded, bonding, bonded
+}
+
 /// Application-visible host status and events.
 public enum BluetoothHostEvent: Sendable {
     case adapter(LEControllerInfo?)
@@ -33,6 +38,8 @@ public enum BluetoothHostEvent: Sendable {
     case linkUpdated(UUID, LELinkUpdate)
     case mtuChanged(UUID, UInt16)
     case security(UUID, LinkSecurity)
+    case bondStateChanged(BluetoothPeer, BluetoothBondState)
+    case deviceKeyMissing(BluetoothPeer)
     case value(UUID, GATTValueUpdate)
     case databaseChanged(UUID)
     case incomingChannel(UUID, UUID, UInt16)
@@ -623,6 +630,30 @@ public actor BluetoothHost {
 
     public func bondedPeers() async -> [BluetoothPeer] { await store.bonds().map(\.peer) }
 
+    /// Resolve a peer and report its current pairing or persistent bond state.
+    public func bondState(peer: BluetoothPeer) async -> BluetoothBondState {
+        let bond = await store.bond(for: peer)
+        for context in connections.values {
+            let identity = await store.bond(for: context.link.peer)?.peer ?? context.link.peer
+            if (context.link.peer == peer || identity == bond?.peer || identity == peer),
+               await context.security.isBonding { return .bonding }
+        }
+        return bond == nil ? .notBonded : .bonded
+    }
+
+    private func bondChanged(peer: BluetoothPeer, active: Bool) async {
+        let bond = await store.bond(for: peer)
+        let identity = bond?.peer ?? peer
+        let state: BluetoothBondState = active ? .bonding : (bond == nil ? .notBonded : .bonded)
+        for owner in deviceCallbacks { emit(.bondStateChanged(identity, state), to: owner) }
+        if !active { await notifyDeviceChange(identity) }
+    }
+
+    private func reportMissingKey(peer: BluetoothPeer) async {
+        let identity = await store.bond(for: peer)?.peer ?? peer
+        for owner in deviceCallbacks { emit(.deviceKeyMissing(identity), to: owner) }
+    }
+
     /// Explicitly acquire a system HID lease for an already bonded LE device.
     public func connectHIDProfile(peer: BluetoothPeer) async throws -> LELink {
         guard hidFactory != nil, let bond = await store.bond(for: peer), bond.peerKey != nil || bond.localKey != nil,
@@ -838,7 +869,7 @@ public actor BluetoothHost {
             try? await adapter.disconnect(context.link)
         }
         try await refreshHIDScan()
-        await notifyDeviceChange(bond?.peer ?? peer)
+        await bondChanged(peer: bond?.peer ?? peer, active: false)
     }
 
     public func publish(owner: UUID, service: GATTServiceDefinition, handler: GATTServerHandler? = nil) async throws -> GATTServiceRegistration {
@@ -1142,6 +1173,10 @@ public actor BluetoothHost {
         }, changed: { [weak self] value in
             await bearer.setSecurity(value)
             await self?.securityChanged(link.identifier, value: value)
+        }, bondingChanged: { [weak self] active in
+            await self?.bondChanged(peer: link.peer, active: active)
+        }, keyMissing: { [weak self] in
+            await self?.reportMissingKey(peer: link.peer)
         })
         let client = HostGATTClient(bearer: bearer)
         let channels = LECreditChannelManager(send: { cid, bytes in try await adapter.send(link, channel: cid, payload: bytes) }, incoming: { [weak self] channel in
