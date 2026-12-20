@@ -51,6 +51,7 @@ public actor BluetoothHost {
         let client: HostGATTClient
         let security: SecurityManager
         let sharedState: ATTClientState
+        let remoteSubscriptions: RemoteSubscriptions
         var enhanced: [UUID: EnhancedContext] = [:]
         var nextBearer = 0
         let channels: LECreditChannelManager
@@ -66,6 +67,7 @@ public actor BluetoothHost {
     private let systemOwner = UUID()
     private var info: LEControllerInfo?
     private var connections: [UUID: LinkContext] = [:]
+    private var reconnecting: [UUID: Task<LinkSecurity, any Error>] = [:]
     private var handles: [UInt16: UUID] = [:]
     private var scans: [UUID: Scan] = [:]
     private var eventsByOwner: [UUID: AsyncStream<BluetoothHostEvent>.Continuation] = [:]
@@ -88,6 +90,26 @@ public actor BluetoothHost {
     }
 
     public func open() async throws -> LEControllerInfo {
+        try await prepareReceiver()
+        do {
+            let value = try await adapter.open()
+            try await finishOpening(value)
+            return value
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    /// Attach the host to a controller already probed by the adapter registry.
+    public func adoptOpenedController() async throws {
+        guard let value = await adapter.info else { throw BluetoothHostError.unavailable }
+        try await prepareReceiver()
+        do { try await finishOpening(value) }
+        catch { await close(); throw error }
+    }
+
+    private func prepareReceiver() async throws {
         try await database.installSystemServices(name: ProcessInfo.processInfo.hostName)
         receiver?.cancel()
         let stream = await adapter.events()
@@ -95,15 +117,11 @@ public actor BluetoothHost {
             for await event in stream { await self?.receive(event) }
             if !Task.isCancelled { await self?.close() }
         }
-        do {
-            let info = try await adapter.open()
-            self.info = info
-            try await refreshHIDScan()
-            return info
-        } catch {
-            await close()
-            throw error
-        }
+    }
+
+    private func finishOpening(_ value: LEControllerInfo) async throws {
+        info = value
+        try await refreshHIDScan()
     }
 
     public func close() async {
@@ -137,7 +155,7 @@ public actor BluetoothHost {
         for id in Array(connections.keys) where connections[id]?.owners.contains(owner) == true {
             try? await disconnect(owner: owner, connection: id)
         }
-        if activePairingOwner == owner { activePairingOwner = nil; pairingOptions = nil }
+        if activePairingOwner == owner { try? await configurePairing(owner: owner, options: nil) }
         try? await applyScan()
     }
 
@@ -169,20 +187,63 @@ public actor BluetoothHost {
         if info != nil { try await adapter.setScan(enabled: !scans.isEmpty || hidScan) }
     }
 
-    public func connect(owner: UUID, peer: BluetoothPeer) async throws -> LELink {
+    public func connect(owner: UUID, peer: BluetoothPeer, restoreSecurity: Bool = true) async throws -> LELink {
         let link = try await adapter.connect(peer)
         let context = try ensureLink(link)
         var current = context
         let inserted = current.owners.insert(owner).inserted
         connections[link.identifier] = current
+        if restoreSecurity, let bond = await store.bond(for: peer), (link.central ? bond.peerKey : bond.localKey) != nil {
+            do {
+                _ = try await reconnectBond(context)
+                try Task.checkCancellation()
+            } catch {
+                if inserted { try? await disconnect(owner: owner, connection: link.identifier) }
+                throw error
+            }
+        }
         if inserted { emit(.connected(link), to: owner) }
         return link
+    }
+
+    private func reconnectBond(_ context: LinkContext) async throws -> LinkSecurity {
+        if let task = reconnecting[context.link.identifier] { return try await task.value }
+        let task = Task { try await context.security.reconnect() }
+        reconnecting[context.link.identifier] = task
+        defer { reconnecting.removeValue(forKey: context.link.identifier) }
+        return try await task.value
     }
 
     public func disconnect(owner: UUID, connection: UUID) async throws {
         guard var context = connections[connection], context.owners.remove(owner) != nil else { throw BluetoothHostError.invalidHandle }
         connections[connection] = context
         if context.owners.isEmpty, context.link.central { try await adapter.disconnect(context.link) }
+        else { await context.remoteSubscriptions.unsubscribe(owner: owner) }
+    }
+
+    /// Discover descriptors and remember their value-handle associations.
+    public func descriptors(owner: UUID, connection: UUID, characteristic: RemoteGATTCharacteristic) async throws -> [RemoteGATTDescriptor] {
+        let client = try client(owner: owner, connection: connection)
+        let descriptors = try await client.descriptors(in: characteristic)
+        guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.disconnected }
+        await context.remoteSubscriptions.remember(characteristic, descriptors: descriptors)
+        return descriptors
+    }
+
+    /// Change only one session's interest in a remote characteristic.
+    public func subscribe(owner: UUID, connection: UUID, descriptor: UInt16, notifications: Bool, indications: Bool) async throws {
+        guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.unauthorized }
+        let configuration: UInt16 = (notifications ? 1 : 0) | (indications ? 2 : 0)
+        try await context.remoteSubscriptions.subscribe(owner: owner, descriptor: descriptor, configuration: configuration)
+    }
+
+    /// Route a direct CCCD write through the same session ownership rules as subscription requests.
+    public func write(owner: UUID, connection: UUID, handle: UInt16, value: Data, offset: UInt16, withResponse: Bool) async throws {
+        guard let context = connections[connection], context.owners.contains(owner) else { throw BluetoothHostError.unauthorized }
+        if await context.remoteSubscriptions.contains(descriptor: handle) {
+            guard offset == 0, value.count == 2, withResponse else { throw BluetoothHostError.invalidParameter }
+            try await context.remoteSubscriptions.subscribe(owner: owner, descriptor: handle, configuration: value.uint16(at: 0))
+        } else { try await client(owner: owner, connection: connection).write(handle: handle, value: value, withResponse: withResponse, offset: offset) }
     }
 
     public func client(owner: UUID, connection: UUID) throws -> HostGATTClient {
@@ -199,7 +260,9 @@ public actor BluetoothHost {
         return context.link
     }
 
-    public func configurePairing(owner: UUID, options: PairingOptions?) async {
+    /// Install or remove the authorized agent for peer-initiated pairing.
+    public func configurePairing(owner: UUID, options: PairingOptions?) async throws {
+        if let activePairingOwner, activePairingOwner != owner { throw BluetoothHostError.busy }
         activePairingOwner = options == nil ? nil : owner
         pairingOptions = options
         for context in connections.values { await context.security.setPairingOptions(options) }
@@ -207,7 +270,7 @@ public actor BluetoothHost {
 
     public func pair(owner: UUID, peer: BluetoothPeer, options: PairingOptions, systemHID: Bool = false) async throws -> LELink {
         if systemHID, !options.bonding { throw BluetoothHostError.invalidParameter }
-        let link = try await connect(owner: owner, peer: peer)
+        let link = try await connect(owner: owner, peer: peer, restoreSecurity: false)
         guard let context = connections[link.identifier] else { throw BluetoothHostError.disconnected }
         var needsCommit = false
         do {
@@ -483,7 +546,11 @@ public actor BluetoothHost {
         let channels = LECreditChannelManager(send: { cid, bytes in try await adapter.send(link, channel: cid, payload: bytes) }, incoming: { [weak self] channel in
             await self?.acceptChannel(connection: link.identifier, channel: channel) ?? false
         })
-        var context = LinkContext(link: link, bearer: bearer, client: client, security: security, sharedState: sharedState, channels: channels, owners: [])
+        let subscriptions = RemoteSubscriptions { descriptor, configuration in
+            try await client.subscribe(descriptor: descriptor, notifications: configuration & 1 != 0, indications: configuration & 2 != 0)
+        }
+        var context = LinkContext(link: link, bearer: bearer, client: client, security: security, sharedState: sharedState,
+                                  remoteSubscriptions: subscriptions, channels: channels, owners: [])
         context.updates = Task { [weak self] in
             let stream = await bearer.updates()
             for await update in stream { await self?.value(link.identifier, update: update) }
@@ -505,7 +572,9 @@ public actor BluetoothHost {
 
     private func value(_ id: UUID, update: GATTValueUpdate) async {
         guard let context = connections[id] else { return }
-        for owner in context.owners { emit(.value(id, update), to: owner) }
+        let recipients = await context.remoteSubscriptions.recipients(handle: update.handle)
+        for owner in context.owners.intersection(recipients) { emit(.value(id, update), to: owner) }
+        if await context.remoteSubscriptions.isServiceChanged(handle: update.handle) { await context.remoteSubscriptions.invalidate() }
         do { try await context.hid?.value(update) }
         catch {
             if let bond = await store.bond(for: context.link.peer) {
@@ -525,7 +594,7 @@ public actor BluetoothHost {
     private func autoConnectHID(_ peer: BluetoothPeer, identity: BluetoothPeer) async {
         defer { connectingHID.remove(identity) }
         do {
-            let link = try await connect(owner: systemOwner, peer: peer)
+            let link = try await connect(owner: systemOwner, peer: peer, restoreSecurity: false)
             guard let context = connections[link.identifier] else { return }
             _ = try await context.security.reconnect()
             try await attachHID(link.identifier)
@@ -542,8 +611,12 @@ public actor BluetoothHost {
     private func attachHID(_ id: UUID) async throws {
         guard var context = connections[id], await context.security.security.encrypted, let hidFactory else { throw BluetoothHostError.unauthorized }
         if context.hid != nil { return }
-        let profile = HOGPProfile(peer: context.link.peer, client: context.client, factory: hidFactory)
-        try await profile.connect()
+        let profile = HOGPProfile(peer: context.link.peer, client: context.client, factory: hidFactory, subscriptions: context.remoteSubscriptions, owner: systemOwner)
+        do { try await profile.connect() }
+        catch {
+            await context.remoteSubscriptions.unsubscribe(owner: systemOwner)
+            throw error
+        }
         guard let current = connections[id] else { await profile.close(); throw BluetoothHostError.disconnected }
         context = current
         context.hid = profile
@@ -578,8 +651,10 @@ public actor BluetoothHost {
         case .disconnected(let link, let reason):
             if let context = connections.removeValue(forKey: link.identifier) {
                 handles.removeValue(forKey: link.handle)
+                reconnecting.removeValue(forKey: link.identifier)?.cancel()
                 context.updates?.cancel()
                 await context.bearer.close()
+                await context.remoteSubscriptions.close()
                 await context.security.close()
                 await context.channels.close()
                 for enhanced in context.enhanced.values { enhanced.receive.cancel(); enhanced.updates.cancel(); await enhanced.bearer.close() }
@@ -627,9 +702,12 @@ public actor BluetoothHost {
 
     private func clear() async {
         info = nil
+        for task in reconnecting.values { task.cancel() }
+        reconnecting.removeAll()
         for (id, context) in connections {
             context.updates?.cancel()
             await context.bearer.close()
+            await context.remoteSubscriptions.close()
             await context.security.close()
             await context.channels.close()
             for enhanced in context.enhanced.values { enhanced.receive.cancel(); enhanced.updates.cancel(); await enhanced.bearer.close() }
