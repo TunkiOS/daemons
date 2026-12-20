@@ -10,10 +10,12 @@ private actor FakeController: HCITransport {
     var waiter: CheckedContinuation<HCIPacket, any Error>?
     var opened = false
     var extended = false
+    var privacy = false
     let identifier: UInt64
     let address: Data
     init(identifier: UInt64 = 42, address: Data = Data([6, 5, 4, 3, 2, 1])) { self.identifier = identifier; self.address = address }
     func useExtendedAdvertising(_ enabled: Bool) { extended = enabled }
+    func usePrivacy(_ enabled: Bool) { privacy = enabled }
     func open() async throws -> HCITransportInfo { opened = true; return .init(identifier: identifier, vendor: 1, product: 2, release: 3) }
     func receive() async throws -> HCIPacket {
         if !input.isEmpty { return input.removeFirst() }
@@ -29,7 +31,8 @@ private actor FakeController: HCITransport {
             switch opcode {
             case 0x1001: result = Data([extended ? 9 : 6, 0, 0, 6, 0, 0, 0, 0])
             case 0x1009: result = address
-            case 0x2003: result = Data([0, extended ? 0x10 : 0, 0, 0, 0, 0, 0, 0])
+            case 0x2003: result = Data([privacy ? 0x40 : 0, extended ? 0x10 : 0, 0, 0, 0, 0, 0, 0])
+            case 0x202a: result = Data([4])
             case 0x2002: result = Data([27, 0, 4])
             case 0x203a: result = Data([0x40, 0x06])
             case 0x203b: result = Data([4])
@@ -371,5 +374,63 @@ private actor FakeController: HCITransport {
     try await host.setRemoteAlias(peer: peer, alias: nil)
     #expect(await store.alias(for: peer) == nil)
     await host.unregister(owner)
+    await host.close()
+}
+
+@Test func timedDiscoveryExpiresOnlyItsOwnLease() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fake = FakeController()
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: fake)),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    _ = try await host.open()
+    let timed = UUID(), indefinite = UUID()
+    let stream = await host.register(timed)
+    try await host.startScan(owner: indefinite)
+    try await host.startScan(owner: timed, filter: LEScanFilter(), duplicates: false, active: true, durationMilliseconds: 100)
+    let initial = await host.discoveryStatus(owner: timed)
+    #expect(initial.discovering && initial.ownerActive && initial.remainingMilliseconds != nil)
+    var iterator = stream.makeAsyncIterator()
+    while let event = await iterator.next() {
+        if case .discoveryFinished = event { break }
+    }
+    let expired = await host.discoveryStatus(owner: timed)
+    #expect(expired.discovering && !expired.ownerActive && expired.remainingMilliseconds == nil)
+    #expect(await host.discoveryStatus(owner: indefinite).ownerActive)
+    try await host.stopScan(owner: indefinite)
+    #expect(!(await host.discoveryStatus(owner: timed).discovering))
+    let commands = await fake.packets.compactMap { packet -> Data? in
+        if case .command(let bytes) = packet, bytes.uint16(at: 0) == 0x200c { return bytes }
+        return nil
+    }
+    #expect(commands.map { $0[3] } == [1, 0])
+    await host.unregister(timed)
+    await host.close()
+}
+
+@Test func advertisingAddressRespectsControllerPrivacyAndOwnership() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let fake = FakeController()
+    await fake.useExtendedAdvertising(true)
+    await fake.usePrivacy(true)
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: fake)),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    _ = try await host.open()
+    let owner = UUID()
+    let publicSet = try await host.createAdvertisingSet(owner: owner, parameters: .init(), data: Data(), scanResponse: Data())
+    #expect(try await host.advertisingAddress(owner: owner, handle: publicSet) == BluetoothPeer("01:02:03:04:05:06"))
+    await #expect(throws: BluetoothHostError.unauthorized) {
+        _ = try await host.advertisingAddress(owner: UUID(), handle: publicSet)
+    }
+    try await host.configurePrivacy(enabled: true)
+    let privateSet = try await host.createAdvertisingSet(owner: owner, parameters: .init(), data: Data(), scanResponse: Data())
+    #expect(try await host.advertisingAddress(owner: owner, handle: privateSet) == nil)
+    // The controller still uses the public address for the previously configured set.
+    #expect(try await host.advertisingAddress(owner: owner, handle: publicSet) != nil)
+    try await host.updateAdvertisingParameters(owner: owner, handle: publicSet, parameters: .init())
+    #expect(try await host.advertisingAddress(owner: owner, handle: publicSet) == nil)
+    try await host.removeAdvertisingSet(owner: owner, handle: privateSet)
+    try await host.removeAdvertisingSet(owner: owner, handle: publicSet)
     await host.close()
 }
