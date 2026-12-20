@@ -129,7 +129,7 @@ public actor BluetoothAdapterRegistry {
             } catch {
                 let attempt = min((retry[transportID]?.attempt ?? -1) + 1, 7)
                 retry[transportID] = (attempt, ContinuousClock.now.advanced(by: .seconds(1 << attempt)))
-                print("Bluetooth controller \(transportID) unavailable: \(error)")
+                BluetoothLogging.shared.log(.warning, "Bluetooth controller \(transportID) unavailable: \(error)")
             }
         }
     }
