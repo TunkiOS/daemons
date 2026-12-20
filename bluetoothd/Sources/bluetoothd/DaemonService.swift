@@ -362,6 +362,8 @@ private actor PeerSession {
         case .listenLEChannel(let psm, let secure): try await host.listenChannel(owner: owner, psm: psm, secure: secure)
         case .publishLEChannel(let secure): return .psm(try await host.publishChannel(owner: owner, secure: secure))
         case .unlistenLEChannel(let psm): try await host.unlistenChannel(owner: owner, psm: psm)
+        case .setLEChannelAcceptance(let psm, let manual): try await host.setChannelAcceptance(owner: owner, psm: psm, manual: manual)
+        case .answerLEChannel(let channel, let accepted): try await host.answerChannel(owner: owner, channel: channel, accepted: accepted)
         case .openLEChannel(let connection, let psm, let secure): return .channel(try await host.openChannel(owner: owner, connection: connection, psm: psm, secure: secure))
         case .leChannelInfo(let channel):
             let info = try await host.channelInfo(owner: owner, identifier: channel)
@@ -631,7 +633,7 @@ private actor PeerSession {
         return IPCRemoteDeviceInfo(peer: device.peer.description, name: device.name, alias: device.alias,
                                    appearance: device.appearance, identifier: identifier, rssi: device.rssi,
                                    services: device.services.map(\.rawValue), bonded: device.bonded, connected: device.connected,
-                                   systemHID: device.systemHID, wakeAllowed: device.wakeAllowed)
+                                   connecting: device.connecting, systemHID: device.systemHID, wakeAllowed: device.wakeAllowed)
     }
 
     private static func policyEffect(_ effect: BluetoothDevicePolicyEffect) -> IPCDevicePolicyEffect {
