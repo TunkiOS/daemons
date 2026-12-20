@@ -87,6 +87,12 @@ else()
     set(CMAKE_Swift_LANGUAGE_VERSION 5)
     add_subdirectory("${crypto_source}" "${CMAKE_BINARY_DIR}/deps/swift-crypto" EXCLUDE_FROM_ALL)
     target_link_libraries(_CryptoExtras PUBLIC SwiftASN1)
+    # CMake releases before 4.4 expect a .swiftmodule from every linked target
+    # whose linker language is Swift, so name the real one for the C libraries.
+    set_target_properties(CCryptoBoringSSL PROPERTIES LINKER_LANGUAGE CXX)
+    set_target_properties(CCryptoBoringSSLShims PROPERTIES LINKER_LANGUAGE C)
+    # The Swift linker does not add the C++ runtime, and BoringSSL throws nothing.
+    target_compile_options(CCryptoBoringSSL PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>")
     set(CMAKE_Swift_LANGUAGE_VERSION 6)
     set(BUILD_SHARED_LIBS ON)
 endif()
