@@ -4,6 +4,7 @@ import CDarwinHCI
 import Darwin
 import BluetoothHost
 import SystemPackage
+import Socket
 
 /// Darwin user client for the PDUSBBluetooth kernel transport.
 public actor USBHCITransport: HCITransport {
@@ -13,7 +14,7 @@ public actor USBHCITransport: HCITransport {
     private var connection: io_connect_t = 0
     private var memoryAddress: mach_vm_address_t = 0
     private var memorySize: mach_vm_size_t = 0
-    private var notificationPort: Mach.Port<Mach.ReceiveRight>?
+    private var notificationPort: MachMessagePort?
     private var generation = UUID()
     private var connectedRegistryID: UInt64?
     private var nextPresenceCheck = ContinuousClock.now
@@ -51,13 +52,7 @@ public actor USBHCITransport: HCITransport {
                   memoryAddress != 0, memorySize >= MemoryLayout<IODataQueueMemory>.size else {
                 throw BluetoothHostError.unavailable
             }
-            let name = IODataQueueAllocateNotificationPort()
-            guard name != 0 else { throw BluetoothHostError.unavailable }
-            let port = Mach.Port<Mach.ReceiveRight>(name: name)
-            guard port.withBorrowedName(body: { IOConnectSetNotificationPort(connection, 0, $0, 0) }) == KERN_SUCCESS else {
-                throw BluetoothHostError.unavailable
-            }
-            notificationPort = consume port
+            notificationPort = try Self.makeNotificationPort(connection: connection)
             // pdbt_info is a 16-byte native structure with hardware identifiers
             // in the first six bytes. The kernel's ABI is little-endian Darwin.
             var info = [UInt8](repeating: 0, count: 16)
@@ -71,9 +66,19 @@ public actor USBHCITransport: HCITransport {
             nextPresenceCheck = ContinuousClock.now.advanced(by: .seconds(1))
             return HCITransportInfo(identifier: identifier, vendor: word(info, 0), product: word(info, 2), release: word(info, 4))
         } catch {
-            closeConnection()
+            await closeConnection()
             throw error
         }
+    }
+
+    private static func makeNotificationPort(connection: io_connect_t) throws -> MachMessagePort {
+        let name = IODataQueueAllocateNotificationPort()
+        guard name != 0 else { throw BluetoothHostError.unavailable }
+        let port = Mach.Port<Mach.ReceiveRight>(name: name)
+        guard port.withBorrowedName(body: { IOConnectSetNotificationPort(connection, 0, $0, 0) }) == KERN_SUCCESS else {
+            throw BluetoothHostError.unavailable
+        }
+        return MachMessagePort(receiveRight: consume port)
     }
 
     public func receive() async throws -> HCIPacket {
@@ -100,11 +105,18 @@ public actor USBHCITransport: HCITransport {
                 }
                 return try HCIPacket(h4: Data(storage.prefix(Int(size))))
             }
-            // Drain the wakeup without blocking the actor or retaining a queue
-            // pointer across a suspension. A queue check also handles coalesced
-            // notifications and the close/receive race.
-            notificationPort?.withBorrowedName(body: { BluetoothDrainQueueNotification($0) })
-            try await Task.sleep(for: .milliseconds(2))
+            // The kernel sends a simple Mach notification when the queue becomes
+            // readable. Periodically recheck controller presence even when idle.
+            guard let port = notificationPort else { throw BluetoothHostError.disconnected }
+            do {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { _ = try await port.receive(maximumPayloadSize: 64) }
+                    group.addTask { try await Task.sleep(for: .seconds(1)) }
+                    defer { group.cancelAll() }
+                    try await group.next()
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { throw BluetoothHostError.disconnected }
         }
         throw BluetoothHostError.disconnected
     }
@@ -125,9 +137,11 @@ public actor USBHCITransport: HCITransport {
         guard result == KERN_SUCCESS else { throw BluetoothHostError.disconnected }
     }
 
-    public func close() async { closeConnection() }
+    public func close() async { await closeConnection() }
 
-    private func closeConnection() {
+    private func closeConnection() async {
+        let port = notificationPort
+        notificationPort = nil
         generation = UUID()
         connectedRegistryID = nil
         if memoryAddress != 0 {
@@ -139,7 +153,7 @@ public actor USBHCITransport: HCITransport {
             IOServiceClose(connection)
             connection = 0
         }
-        notificationPort = nil
+        await port?.close()
     }
 
     private func word(_ bytes: [UInt8], _ index: Int) -> UInt16 {
