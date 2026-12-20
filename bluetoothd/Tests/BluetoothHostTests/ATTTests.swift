@@ -95,3 +95,31 @@ private actor SubscriptionWrites {
     #expect(await writes.configurations == [1, 3, 2, 0])
     await subscriptions.close()
 }
+
+@Test func automaticServiceChangedObservation() async throws {
+    let peer = try BluetoothPeer("01:02:03:04:05:06")
+    let database = LocalGATTDatabase()
+    try await database.installSystemServices(name: "Test")
+    let loopback = ATTLoopback()
+    let clientBearer = ATTBearer(peer: peer, database: LocalGATTDatabase(), transmit: { await loopback.toServer($0) }, terminate: {})
+    let serverBearer = ATTBearer(peer: peer, database: database, transmit: { await loopback.toClient($0) }, terminate: {})
+    await loopback.install(client: clientBearer, server: serverBearer)
+    let client = HostGATTClient(bearer: clientBearer)
+    let subscriptions = RemoteSubscriptions { handle, configuration in
+        try await client.write(handle: handle, value: Data([UInt8(truncatingIfNeeded: configuration), UInt8(configuration >> 8)]))
+    }
+    let service = try #require(try await client.services(uuid: .bit16(0x1801)).first)
+    let owner = UUID()
+    try await subscriptions.observeServiceChanged(owner: owner, service: service, client: client)
+    let handle = try #require(await database.serviceChangedHandle())
+    #expect(await subscriptions.isServiceChanged(handle: handle))
+    #expect(await subscriptions.recipients(handle: handle) == [owner])
+    var updates = await clientBearer.updates().makeAsyncIterator()
+    _ = try await database.register(owner: UUID(), service: .init(uuid: .bit16(0x180d), characteristics: []))
+    await serverBearer.databaseChanged()
+    let indication = try #require(await updates.next())
+    #expect(indication.handle == handle && indication.indication)
+    await subscriptions.invalidate()
+    #expect(await subscriptions.recipients(handle: handle).isEmpty)
+    await clientBearer.close(); await serverBearer.close()
+}
