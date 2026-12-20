@@ -577,3 +577,20 @@ private final class LogRecorder: @unchecked Sendable {
     try await host.clearServices(owner: second)
     await host.close()
 }
+
+@Test func dynamicLEChannelPSMsAreOwnedAndReusable() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let host = BluetoothHost(adapter: LEAdapter(controller: HCIController(transport: FakeController())),
+                             store: try BondStore(path: directory.appendingPathComponent("keys.json")))
+    let first = UUID(), second = UUID()
+    let allocated = try await host.publishChannel(owner: first, secure: true)
+    let next = try await host.publishChannel(owner: second, secure: false)
+    #expect(allocated == 0x80 && next == 0x81)
+    await #expect(throws: BluetoothHostError.unauthorized) {
+        try await host.unlistenChannel(owner: second, psm: allocated)
+    }
+    try await host.unlistenChannel(owner: first, psm: allocated)
+    #expect(try await host.publishChannel(owner: second, secure: false) == allocated)
+    await host.unregister(second)
+}
