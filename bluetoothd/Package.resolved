@@ -1,5 +1,5 @@
 {
-  "originHash" : "018f11130231bd59d45aa091193f4673fd6b667e9a4600a4206f1c01d1d6d06d",
+  "originHash" : "b4bce04d704f57cada457f421d0d33ecfb0d0bfac5b0d3a2d105816cb692c997",
   "pins" : [
     {
       "identity" : "bluetooth",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "cefc2ba49e8b8ce56d85148c66334428afe4876d",
         "version" : "8.2.2"
+      }
+    },
+    {
+      "identity" : "socket",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/PureSwift/Socket.git",
+      "state" : {
+        "revision" : "c8277623fe513b320bb53b22c113bff114c78258",
+        "version" : "0.8.0"
       }
     },
     {
