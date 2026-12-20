@@ -12,6 +12,7 @@ option(BLUETOOTHD_PUREDARWIN_SDK "Adapt vendored Mach and XPC sources to PureDar
 #   constants are cast macros Swift cannot import, and several creation functions
 #   return optionals;
 # - DispatchSemaphore is not Sendable in the libdispatch overlay, so tasks cannot capture it;
+# - the generated Darwin module map has no CommonCrypto module, so its header comes through the shims;
 # - libSystem does not export link_addr, so a parser for it comes with the shims;
 # - Foundation's Thread has no qualityOfService, which only tunes thread priority;
 # - libSystem does not export mach_port_guard and mach_port_unguard, so the guard
@@ -32,6 +33,7 @@ function(bluetoothd_write_shims)
 #define PURE_DARWIN_SHIMS_H
 
 #include <dispatch/dispatch.h>
+#include <CommonCrypto/CommonCryptor.h>
 #include <mach/mach.h>
 #include <net/if_dl.h>
 #include <string.h>
@@ -109,6 +111,7 @@ function(bluetoothd_adapt_swift_target target file_name)
         string(REPLACE "import Darwin.Mach" "import Darwin\nimport PureDarwinShims" text "${text}")
         string(REPLACE "mach_task_self_" "pd_mach_task_self()" text "${text}")
         string(REPLACE "thread.qualityOfService = .userInitiated" "// PureDarwin's Foundation Thread has no qualityOfService" text "${text}")
+        string(REPLACE "import CommonCrypto" "import PureDarwinShims" text "${text}")
         if(text MATCHES "return link_addr\\(")
             string(REPLACE "return link_addr(" "return pd_link_addr(" text "${text}")
             string(PREPEND text "import PureDarwinShims\n")
