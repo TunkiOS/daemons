@@ -18,6 +18,8 @@ public actor HOGPProfile {
     private let peer: BluetoothPeer
     private let client: HostGATTClient
     private let factory: HIDDeviceFactory
+    private let subscriptions: RemoteSubscriptions?
+    private let owner: UUID?
     private var devices: [Device] = []
     private var serviceChangedHandle: UInt16?
     private var refreshing = false
@@ -27,6 +29,21 @@ public actor HOGPProfile {
         self.peer = peer
         self.client = client
         self.factory = factory
+        self.subscriptions = nil
+        self.owner = nil
+    }
+
+    init(peer: BluetoothPeer, client: HostGATTClient, factory: @escaping HIDDeviceFactory,
+         subscriptions: RemoteSubscriptions, owner: UUID) {
+        self.peer = peer; self.client = client; self.factory = factory
+        self.subscriptions = subscriptions; self.owner = owner
+    }
+
+    private func subscribe(descriptor: UInt16, notifications: Bool, indications: Bool) async throws {
+        if let subscriptions, let owner {
+            try await subscriptions.subscribe(owner: owner, descriptor: descriptor,
+                                              configuration: (notifications ? 1 : 0) | (indications ? 2 : 0))
+        } else { try await client.subscribe(descriptor: descriptor, notifications: notifications, indications: indications) }
     }
 
     /// Discover and subscribe to HID services on an encrypted link.
@@ -64,6 +81,7 @@ public actor HOGPProfile {
                 var reports: [Report] = []
                 for characteristic in characteristics where characteristic.uuid == .bit16(0x2a4d) {
                     let descriptors = try await client.descriptors(in: characteristic)
+                    await subscriptions?.remember(characteristic, descriptors: descriptors)
                     guard let reference = descriptors.first(where: { $0.uuid == .bit16(0x2908) }) else { continue }
                     let value = try await client.read(handle: reference.handle)
                     guard value.count == 2, (1...3).contains(value[1]) else { throw BluetoothHostError.invalidPacket }
@@ -85,15 +103,18 @@ public actor HOGPProfile {
                 devices.append(Device(device: device, reports: reports))
                 for report in reports where report.type == 1 {
                     if let cccd = report.cccd {
-                        try await client.subscribe(descriptor: cccd, notifications: report.properties & 0x10 != 0, indications: report.properties & 0x10 == 0 && report.properties & 0x20 != 0)
+                        try await subscribe(descriptor: cccd, notifications: report.properties & 0x10 != 0, indications: report.properties & 0x10 == 0 && report.properties & 0x20 != 0)
                     }
                 }
             }
             if let gatt = services.first(where: { $0.uuid == .bit16(0x1801) }),
-               let changed = try await client.characteristics(in: gatt).first(where: { $0.uuid == .bit16(0x2a05) }),
-               let cccd = try await client.descriptors(in: changed).first(where: { $0.uuid == .bit16(0x2902) }) {
-                serviceChangedHandle = changed.valueHandle
-                try await client.subscribe(descriptor: cccd.handle, notifications: false, indications: true)
+               let changed = try await client.characteristics(in: gatt).first(where: { $0.uuid == .bit16(0x2a05) }) {
+                let descriptors = try await client.descriptors(in: changed)
+                await subscriptions?.remember(changed, descriptors: descriptors)
+                if let cccd = descriptors.first(where: { $0.uuid == .bit16(0x2902) }) {
+                    serviceChangedHandle = changed.valueHandle
+                    try await subscribe(descriptor: cccd.handle, notifications: false, indications: true)
+                }
             }
         } catch { await close(); throw error }
     }
