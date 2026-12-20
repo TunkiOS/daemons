@@ -111,6 +111,8 @@ private actor PeerSession {
 
     func start() async {
         let events = await host.register(owner)
+        // Negotiate the native protocol before handling a legacy probe.
+        peer.send(IPCEvent.adapter(await host.status().map(Self.adapter)), event: true)
         eventTask = Task { [weak self] in
             for await event in events { await self?.event(event) }
         }
@@ -296,7 +298,7 @@ private actor PeerSession {
         do {
             switch command {
             case "status":
-                if let info = await host.status() { peer.sendLine("controller \(info.address), ready\n") }
+                if let status = await host.legacyStatus() { peer.sendLine(status + "\n") }
                 else { peer.sendLine("error: no controller\n") }
             case "scan":
                 guard (1...120).contains(seconds) else { throw BluetoothHostError.invalidParameter }
@@ -306,7 +308,7 @@ private actor PeerSession {
                 catch { try? await host.stopScan(owner: owner); throw error }
                 try await host.stopScan(owner: owner)
                 peer.sendLine("scan done, \(seconds) seconds\n")
-            case "list": for bond in await host.bondedPeers() { peer.sendLine("\(bond)\n") }
+            case "list": for line in await host.legacyBondList() { peer.sendLine(line + "\n") }
             case "remove":
                 guard let address else { throw BluetoothHostError.invalidParameter }
                 try await host.removeBond(BluetoothPeer(address))
@@ -322,6 +324,7 @@ private actor PeerSession {
                     case .confirmNumber(_, let number): return passkey == Int64(number) ? .accept : .reject
                     }
                 }
+                peer.sendLine("connecting\n")
                 _ = try await host.pair(owner: owner, peer: BluetoothPeer(address), options: options, systemHID: true)
                 peer.sendLine("paired \(address)\n")
             default: throw BluetoothHostError.unsupported
