@@ -43,12 +43,12 @@ public actor USBHCITransport: HCITransport {
         defer { IOObjectRelease(service) }
         var identifier: UInt64 = 0
         guard IORegistryEntryGetRegistryEntryID(service, &identifier) == KERN_SUCCESS,
-              IOServiceOpen(service, mach_task_self_, 0, &connection) == KERN_SUCCESS else {
+              IOServiceOpen(service, BluetoothTaskSelf(), 0, &connection) == KERN_SUCCESS else {
             connection = 0
             throw BluetoothHostError.unavailable
         }
         do {
-            guard IOConnectMapMemory64(connection, 0, mach_task_self_, &memoryAddress, &memorySize, IOOptionBits(kIOMapAnywhere)) == KERN_SUCCESS,
+            guard IOConnectMapMemory64(connection, 0, BluetoothTaskSelf(), &memoryAddress, &memorySize, IOOptionBits(kIOMapAnywhere)) == KERN_SUCCESS,
                   memoryAddress != 0, memorySize >= MemoryLayout<IODataQueueMemory>.size else {
                 throw BluetoothHostError.unavailable
             }
@@ -145,7 +145,7 @@ public actor USBHCITransport: HCITransport {
         generation = UUID()
         connectedRegistryID = nil
         if memoryAddress != 0 {
-            IOConnectUnmapMemory64(connection, 0, mach_task_self_, memoryAddress)
+            IOConnectUnmapMemory64(connection, 0, BluetoothTaskSelf(), memoryAddress)
             memoryAddress = 0
             memorySize = 0
         }
