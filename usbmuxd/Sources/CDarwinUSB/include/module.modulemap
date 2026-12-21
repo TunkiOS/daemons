@@ -1,0 +1,4 @@
+module CDarwinUSB {
+    header "CDarwinUSB.h"
+    export *
+}
