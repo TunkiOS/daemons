@@ -165,18 +165,29 @@ public actor HCIController {
         let continuation: CheckedContinuation<Void, any Error>
     }
 
+    /// Traffic that shares one set of the controller's packet buffers.
+    private struct ACLPool {
+        var requests: [ACLRequest] = []
+        var outstanding: [UInt16: Int] = [:]
+        var capacity = 0
+        var credits = 0
+        var length = 0
+    }
+
+    private enum ACLPoolKind: Hashable { case shared, classic }
+
     private let transport: any HCITransport
     private var receiveTask: Task<Void, Never>?
     private var timeoutTask: Task<Void, Never>?
     private var commands: [CommandRequest] = []
     private var pending: CommandRequest?
     private var commandCredits = 1
-    private var aclRequests: [ACLRequest] = []
-    private var outstanding: [UInt16: Int] = [:]
+    /// LE links use the shared pool. BR/EDR links use their own if the controller has buffers for them.
+    private var pools: [ACLPoolKind: ACLPool] = [.shared: ACLPool()]
+    private var lastPool = ACLPoolKind.classic
+    private var classicHandles: Set<UInt16> = []
+    private var dedicatedLEBuffers = false
     private var aclSending = false
-    private var aclCapacity = 0
-    private var aclCredits = 0
-    private var aclLength = 0
     private var listeners: [UUID: AsyncStream<HCIControllerEvent>.Continuation] = [:]
     private var running = false
     private var diagnostics = HCIDiagnostics()
@@ -338,31 +349,49 @@ public actor HCIController {
     }
 
     /// Configure ACL fragmentation and controller packet credits after buffer discovery.
-    public func configureACL(length: Int, count: Int) throws {
-        guard running, (4...4091).contains(length), count > 0, count <= Int(UInt16.max), outstanding.isEmpty else {
+    /// `dedicated` tells that the buffers are only for LE links.
+    public func configureACL(length: Int, count: Int, dedicated: Bool = false) throws {
+        try configure(.shared, length: length, count: count)
+        dedicatedLEBuffers = dedicated
+    }
+
+    /// Whether BR/EDR links have packet buffers apart from those of LE links.
+    public func hasClassicBuffers() -> Bool { dedicatedLEBuffers }
+
+    /// Configure the packet buffers of BR/EDR links on a controller that has separate ones.
+    public func configureClassicACL(length: Int, count: Int) throws {
+        guard dedicatedLEBuffers else { throw BluetoothHostError.invalidParameter }
+        try configure(.classic, length: length, count: count)
+    }
+
+    private func configure(_ kind: ACLPoolKind, length: Int, count: Int) throws {
+        guard running, (4...4091).contains(length), count > 0, count <= Int(UInt16.max), pools[kind]?.outstanding.isEmpty != false else {
             throw BluetoothHostError.invalidParameter
         }
-        aclLength = length
-        aclCapacity = count
-        aclCredits = count
+        pools[kind] = ACLPool(capacity: count, credits: count, length: length)
+    }
+
+    private func pool(for handle: UInt16) -> ACLPoolKind {
+        classicHandles.contains(handle) && pools[.classic] != nil ? .classic : .shared
     }
 
     /// Queue a complete L2CAP SDU for transmission on an established ACL link.
     public func sendL2CAP(handle: UInt16, channel: UInt16, payload: Data) async throws {
-        guard running, aclLength > 0 else { throw BluetoothHostError.unavailable }
+        let kind = pool(for: handle)
+        guard running, let pool = pools[kind], pool.length > 0 else { throw BluetoothHostError.unavailable }
         guard payload.count <= Int(UInt16.max), channel != 0 else { throw BluetoothHostError.invalidParameter }
-        guard aclRequests.count < 256 else { throw BluetoothHostError.insufficientResources }
+        guard pool.requests.count < 256 else { throw BluetoothHostError.insufficientResources }
         let frame = Data(littleEndian: UInt16(payload.count)) + Data(littleEndian: channel) + payload
         var packets: [ACLPacket] = []
-        for index in stride(from: 0, to: frame.count, by: aclLength) {
-            let chunk = Data(frame[index..<min(index + aclLength, frame.count)])
+        for index in stride(from: 0, to: frame.count, by: pool.length) {
+            let chunk = Data(frame[index..<min(index + pool.length, frame.count)])
             packets.append(try ACLPacket(handle: handle, boundary: index == 0 ? 0 : 1, payload: chunk))
         }
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 if Task.isCancelled { continuation.resume(throwing: CancellationError()); return }
-                aclRequests.append(ACLRequest(id: id, packets: packets, continuation: continuation))
+                pools[kind]?.requests.append(ACLRequest(id: id, packets: packets, continuation: continuation))
                 dispatchACL()
             }
         } onCancel: {
@@ -371,52 +400,66 @@ public actor HCIController {
     }
 
     private func cancelACL(_ id: UUID) async {
-        if let index = aclRequests.firstIndex(where: { $0.id == id }) {
+        for kind in Array(pools.keys) {
+            guard let index = pools[kind]?.requests.firstIndex(where: { $0.id == id }) else { continue }
             // Cancellation after a fragment was sent must not truncate the SDU.
             if index == 0 { await invalidate(.controllerReset) }
-            else { aclRequests.remove(at: index).continuation.resume(throwing: CancellationError()) }
+            else { pools[kind]?.requests.remove(at: index).continuation.resume(throwing: CancellationError()) }
+            return
         }
     }
 
     private func dispatchACL() {
-        guard running, !aclSending, aclCredits > 0, let first = aclRequests.first, let packet = first.packets.first else { return }
-        aclSending = true
-        aclCredits -= 1
-        outstanding[packet.handle, default: 0] += 1
-        record(.acl(packet.data), incoming: false)
-        let generation = epoch
-        Task { [weak self, transport] in
-            do {
-                try await transport.send(.acl(packet.data))
-                await self?.aclSent(first.id, generation: generation)
-            } catch { await self?.transportFailed(generation: generation) }
+        guard running, !aclSending else { return }
+        // Take turns, so that one kind of link doesn't hold up the other.
+        let order: [ACLPoolKind] = lastPool == .shared ? [.classic, .shared] : [.shared, .classic]
+        for kind in order {
+            guard let pool = pools[kind], pool.credits > 0, let first = pool.requests.first, let packet = first.packets.first else { continue }
+            aclSending = true
+            lastPool = kind
+            pools[kind]?.credits -= 1
+            pools[kind]?.outstanding[packet.handle, default: 0] += 1
+            record(.acl(packet.data), incoming: false)
+            let generation = epoch
+            Task { [weak self, transport] in
+                do {
+                    try await transport.send(.acl(packet.data))
+                    await self?.aclSent(first.id, kind: kind, generation: generation)
+                } catch { await self?.transportFailed(generation: generation) }
+            }
+            return
         }
     }
 
-    private func aclSent(_ id: UUID, generation: UUID) {
+    private func aclSent(_ id: UUID, kind: ACLPoolKind, generation: UUID) {
         guard epoch == generation else { return }
         aclSending = false
-        if aclRequests.first?.id == id {
-            aclRequests[0].packets.removeFirst()
-            if aclRequests[0].packets.isEmpty { aclRequests.removeFirst().continuation.resume() }
+        if pools[kind]?.requests.first?.id == id {
+            pools[kind]?.requests[0].packets.removeFirst()
+            if pools[kind]?.requests[0].packets.isEmpty == true { pools[kind]?.requests.removeFirst().continuation.resume() }
         }
         dispatchACL()
     }
 
     private func releaseACL(handle: UInt16, count: Int) {
-        let released = min(count, outstanding[handle, default: 0])
-        outstanding[handle, default: 0] -= released
-        if outstanding[handle] == 0 { outstanding.removeValue(forKey: handle) }
-        aclCredits = min(aclCapacity, aclCredits + released)
+        for kind in Array(pools.keys) {
+            guard var pool = pools[kind], let outstanding = pool.outstanding[handle] else { continue }
+            let released = min(count, outstanding)
+            pool.outstanding[handle] = released == outstanding ? nil : outstanding - released
+            pool.credits = min(pool.capacity, pool.credits + released)
+            pools[kind] = pool
+        }
         dispatchACL()
     }
 
     /// Discard traffic for a disconnected link and release its ACL credits.
     public func disconnected(handle: UInt16) {
-        let failed = aclRequests.filter { $0.packets.first?.handle == handle }
-        aclRequests.removeAll { $0.packets.first?.handle == handle }
-        failed.forEach { $0.continuation.resume(throwing: BluetoothHostError.disconnected) }
-        releaseACL(handle: handle, count: outstanding[handle, default: 0])
+        for kind in Array(pools.keys) {
+            let failed = pools[kind]?.requests.filter { $0.packets.first?.handle == handle } ?? []
+            pools[kind]?.requests.removeAll { $0.packets.first?.handle == handle }
+            failed.forEach { $0.continuation.resume(throwing: BluetoothHostError.disconnected) }
+        }
+        releaseACL(handle: handle, count: .max)
     }
 
     private func receive(_ packet: HCIPacket, generation: UUID) async {
@@ -450,6 +493,13 @@ public actor HCIController {
                         let offset = 1 + index * 4
                         releaseACL(handle: data.uint16(at: offset) & 0x0fff, count: Int(data.uint16(at: offset + 2)))
                     }
+                case 0x03:
+                    // Known before a listener can send on the link.
+                    if data.count == 11, data[0] == 0, data[9] == 1 { classicHandles.insert(data.uint16(at: 1) & 0x0fff) }
+                    emit(.event(event))
+                case 0x05:
+                    if data.count == 4, data[0] == 0 { classicHandles.remove(data.uint16(at: 1) & 0x0fff) }
+                    emit(.event(event))
                 case 0x10, 0x1a: await invalidate(.controllerReset)
                 default: emit(.event(event))
                 }
@@ -477,12 +527,10 @@ public actor HCIController {
         pending = nil
         commands.forEach { $0.continuation.resume(throwing: error) }
         commands.removeAll()
-        aclRequests.forEach { $0.continuation.resume(throwing: error) }
-        aclRequests.removeAll()
-        outstanding.removeAll()
-        aclLength = 0
-        aclCapacity = 0
-        aclCredits = 0
+        for pool in pools.values { pool.requests.forEach { $0.continuation.resume(throwing: error) } }
+        pools = [.shared: ACLPool()]
+        classicHandles.removeAll()
+        dedicatedLEBuffers = false
         aclSending = false
         emit(.reset(error))
         await transport.close()
