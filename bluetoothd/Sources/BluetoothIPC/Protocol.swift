@@ -164,6 +164,51 @@ public struct IPCAdvertisementPattern: Codable, Equatable, Sendable {
     }
 }
 
+/// How devices of Bluetooth Classic (BR/EDR) see this computer.
+public struct IPCClassicController: Codable, Equatable, Sendable {
+    public let address: String
+    public let name: String
+    public let deviceClass: UInt32
+    public let discoverable: Bool
+    public let connectable: Bool
+    public init(address: String, name: String, deviceClass: UInt32, discoverable: Bool, connectable: Bool) {
+        self.address = address; self.name = name; self.deviceClass = deviceClass
+        self.discoverable = discoverable; self.connectable = connectable
+    }
+}
+
+/// What is known of a Classic device. The signal strength is the last inquiry's.
+public struct IPCClassicDevice: Codable, Equatable, Sendable {
+    public let peer: String
+    public let name: String?
+    public let deviceClass: UInt32?
+    public let rssi: Int8?
+    public let services: [String]
+    public let paired: Bool
+    public let connected: Bool
+    public init(peer: String, name: String?, deviceClass: UInt32?, rssi: Int8?, services: [String], paired: Bool, connected: Bool) {
+        self.peer = peer; self.name = name; self.deviceClass = deviceClass; self.rssi = rssi
+        self.services = services; self.paired = paired; self.connected = connected
+    }
+}
+
+public enum IPCClassicTransport: String, Codable, Sendable { case rfcomm, l2cap }
+
+/// An open Classic channel. RFCOMM is a stream of bytes; L2CAP keeps packets apart.
+public struct IPCClassicChannel: Codable, Equatable, Sendable {
+    public let identifier: UUID
+    public let peer: String
+    public let transport: IPCClassicTransport
+    /// The RFCOMM channel or the L2CAP service multiplexer.
+    public let number: UInt16
+    public let incomingMTU: UInt16
+    public let outgoingMTU: UInt16
+    public init(identifier: UUID, peer: String, transport: IPCClassicTransport, number: UInt16, incomingMTU: UInt16, outgoingMTU: UInt16) {
+        self.identifier = identifier; self.peer = peer; self.transport = transport; self.number = number
+        self.incomingMTU = incomingMTU; self.outgoingMTU = outgoingMTU
+    }
+}
+
 /// Operations available through the versioned native XPC service.
 public enum IPCRequest: Codable, Sendable, Equatable {
     case status
@@ -278,6 +323,41 @@ public enum IPCRequest: Codable, Sendable, Equatable {
     case setPHY(connection: UUID, tx: UInt8, rx: UInt8, options: UInt16)
     case setDataLength(connection: UUID, octets: UInt16, time: UInt16)
     case openEnhancedBearers(connection: UUID, count: Int)
+
+    // Bluetooth Classic. Everything a client asks for ends with its session.
+    case classicController
+    /// Root only. Turning it off does so for every client.
+    case setClassicDiscoverable(enabled: Bool)
+    /// Events of the controller, and of the devices that `listClassicDevices` has.
+    case setClassicCallback(enabled: Bool)
+    /// The paired and connected devices. A client that isn't root's gets the ones it uses.
+    case listClassicDevices
+    /// Asks a device for its name.
+    case refreshClassicDevice(peer: String)
+    case startClassicInquiry(durationMilliseconds: UInt32?)
+    case stopClassicInquiry
+    case connectClassic(peer: String)
+    case disconnectClassic(peer: String)
+    /// Root only, as is all of pairing. The capabilities are those of `registerPairingAgent`.
+    case pairClassic(peer: String, io: UInt8, authenticated: Bool)
+    case cancelClassicPairing(peer: String)
+    case unpairClassic(peer: String)
+    case registerClassicPairingAgent(io: UInt8, authenticated: Bool)
+    case unregisterClassicPairingAgent
+    case classicPairingAnswer(transaction: UUID, accepted: Bool, passkey: UInt32?, pin: String?)
+    /// The records of a service, or all that are public, in the encoding of service discovery.
+    case findClassicRecords(peer: String, service: String?)
+    case publishClassicRecord(record: Data)
+    case unpublishClassicRecord(record: UInt32)
+    /// With a number of 0, an RFCOMM channel is the one that the device's record of `service` has.
+    case openClassicChannel(peer: String, transport: IPCClassicTransport, number: UInt16, service: String?, secure: Bool)
+    /// With a number of 0, the daemon chooses. L2CAP numbers below 0x1001 are for root.
+    case listenClassicChannel(transport: IPCClassicTransport, number: UInt16, secure: Bool)
+    case unlistenClassicChannel(transport: IPCClassicTransport, number: UInt16)
+    /// Requests run side by side, so a client waits for one to be answered before it sends the next.
+    case sendClassicChannel(channel: UUID, data: Data)
+    case receiveClassicChannel(channel: UUID)
+    case closeClassicChannel(channel: UUID)
 }
 
 /// Successful responses are typed independently of error domains.
@@ -321,6 +401,14 @@ public enum IPCResponse: Codable, Sendable, Equatable {
     case debugLogging(Bool)
     case tabletMode(Bool)
     case capturePath(String?)
+    case classicController(IPCClassicController?)
+    case classicDevices([IPCClassicDevice])
+    case classicDevice(IPCClassicDevice)
+    case classicRecords([Data])
+    /// What `unpublishClassicRecord` takes.
+    case classicRecord(UInt32)
+    case classicChannel(IPCClassicChannel)
+    case classicChannelNumber(UInt16)
 }
 
 /// Unsolicited controller updates for a link.
@@ -366,6 +454,19 @@ public enum IPCEvent: Codable, Sendable, Equatable {
     case connectionObserved(IPCLink)
     case disconnectionObserved(link: IPCLink, reason: UInt8)
     case connectionFailed(peer: String, error: IPCError)
+    // The following come only to clients that made a Classic request.
+    case classicControllerChanged(IPCClassicController?)
+    case classicDeviceFound(IPCClassicDevice)
+    case classicDeviceChanged(IPCClassicDevice)
+    /// A device was unpaired.
+    case classicDeviceRemoved(peer: String)
+    /// An inquiry ended other than by `stopClassicInquiry`.
+    case classicInquiryFinished(error: IPCError?)
+    /// `authorize` and `confirm` take an acceptance, `passkey` and `pin` a value. For `displayPasskey` and `displayPIN` only a refusal matters.
+    case classicPairingPrompt(transaction: UUID, peer: String, kind: String, number: UInt32?, pin: String?)
+    /// A prompt is over without an answer.
+    case classicPairingEnded(transaction: UUID)
+    case classicChannelOpened(IPCClassicChannel)
 }
 
 /// Privileged HCI traffic statistics and capture state.
