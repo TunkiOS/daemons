@@ -4,7 +4,7 @@ import Bluetooth
 @testable import BluetoothHost
 
 /// A dual-mode controller that completes commands, and otherwise does what a test tells it.
-private actor ClassicController: HCITransport {
+actor ClassicController: HCITransport {
     var commands: [Data] = []
     var acl: [Data] = []
     var input: [HCIPacket] = []
@@ -13,8 +13,9 @@ private actor ClassicController: HCITransport {
     var features: UInt64
     let dedicated: Bool
     var failures: [UInt16: UInt8] = [:]
+    var keySize: UInt8 = 16
     /// Commands whose end comes as an event of their own.
-    static let statusOnly: Set<UInt16> = [0x0401, 0x0405, 0x0406, 0x0409, 0x040a, 0x0419, 0x042a]
+    static let statusOnly: Set<UInt16> = [0x0401, 0x0405, 0x0406, 0x0409, 0x040a, 0x0411, 0x0413, 0x0419, 0x042a]
 
     init(features: UInt64 = 1 << 30 | 1 << 48, dedicated: Bool = true) { self.features = features; self.dedicated = dedicated }
 
@@ -36,6 +37,8 @@ private actor ClassicController: HCITransport {
             let result: Data = switch opcode {
             case 0x1001: Data([6, 0, 0, 6, 0, 0, 0, 0])
             case 0x1003: Data(littleEndian: features)
+            case 0x1004: Data([bytes[3], 2, 0, 1, 0, 0, 0, 0, 0, 0])
+            case 0x1408: Data(bytes[3...4]) + Data([keySize])
             case 0x1005: Data([0x40, 0, 0, 2, 0, 0, 0])
             case 0x1009: Data([6, 5, 4, 3, 2, 1])
             case 0x2002: Data([27, 0, dedicated ? 1 : 0])
@@ -48,6 +51,7 @@ private actor ClassicController: HCITransport {
         }
     }
     func fail(_ opcode: UInt16, _ status: UInt8) { failures[opcode] = status }
+    func shorten(keySize: UInt8) { self.keySize = keySize }
     func event(_ code: UInt8, _ parameters: Data) { enqueue(.event(Data([code, UInt8(parameters.count)]) + parameters)) }
     func enqueue(_ packet: HCIPacket) {
         if let waiter { self.waiter = nil; waiter.resume(returning: packet) } else { input.append(packet) }
@@ -61,7 +65,7 @@ private actor ClassicController: HCITransport {
     func request(_ address: BluetoothAddress, type: UInt8 = 1) { event(0x04, Data(address.littleEndian) + Data([0x04, 0x04, 0x24, type])) }
 }
 
-private struct Fixture {
+struct ClassicFixture {
     let fake: ClassicController
     let controller: HCIController
     let le: LEAdapter
@@ -96,7 +100,7 @@ private let keyboard = BluetoothAddress(rawValue: "AA:BB:CC:DD:EE:02")!
 
 @Suite(.timeLimit(.minutes(1))) struct ClassicTests {
     @Test func openingKeepsLEAndLeavesAnLEControllerAlone() async throws {
-        let fixture = try await Fixture()
+        let fixture = try await ClassicFixture()
         let masks = await fixture.fake.sent(0x0c01)
         #expect(masks.count == 2)
         for (le, both) in zip(masks[0], masks[1]) { #expect(le & both == le) }
@@ -148,7 +152,7 @@ private let keyboard = BluetoothAddress(rawValue: "AA:BB:CC:DD:EE:02")!
     }
 
     @Test func inquiryGoesOnUntilItsEnd() async throws {
-        var fixture = try await Fixture()
+        var fixture = try await ClassicFixture()
         try await fixture.classic.startInquiry()
         #expect(await fixture.fake.sent(0x0401) == [Data([0x33, 0x8b, 0x9e, 48, 0])])
         await #expect(throws: BluetoothHostError.busy) { try await fixture.classic.startInquiry() }
@@ -175,7 +179,7 @@ private let keyboard = BluetoothAddress(rawValue: "AA:BB:CC:DD:EE:02")!
     }
 
     @Test func connectingPausesTheInquiry() async throws {
-        var fixture = try await Fixture()
+        var fixture = try await ClassicFixture()
         try await fixture.classic.startInquiry()
         await fixture.fake.event(0x22, Data([1]) + Data(headset.littleEndian) + Data([1, 0, 4, 4, 0x24, 0x34, 0x12, 0xc4]))
         _ = await fixture.events.next()
@@ -200,7 +204,7 @@ private let keyboard = BluetoothAddress(rawValue: "AA:BB:CC:DD:EE:02")!
     }
 
     @Test func connectionsFailAndAreCancelled() async throws {
-        let fixture = try await Fixture()
+        let fixture = try await ClassicFixture()
         let classic = fixture.classic
         let failing = Task { try await classic.connect(headset) }
         _ = try await fixture.wait(0x0405)
@@ -221,7 +225,7 @@ private let keyboard = BluetoothAddress(rawValue: "AA:BB:CC:DD:EE:02")!
     }
 
     @Test func devicesConnectOnlyWhileAllowed() async throws {
-        var fixture = try await Fixture()
+        var fixture = try await ClassicFixture()
         await fixture.fake.request(headset)
         #expect(try await fixture.wait(0x040a) == [Data(headset.littleEndian) + Data([0x0f])])
         try await fixture.classic.setVisibility(discoverable: true, connectable: true)
@@ -247,7 +251,7 @@ private let keyboard = BluetoothAddress(rawValue: "AA:BB:CC:DD:EE:02")!
     }
 
     @Test func namesAreAskedForAndTold() async throws {
-        let fixture = try await Fixture()
+        let fixture = try await ClassicFixture()
         let classic = fixture.classic
         async let name = classic.remoteName(headset)
         #expect(try await fixture.wait(0x0419) == [Data(headset.littleEndian) + Data([2, 0, 0, 0])])
@@ -266,7 +270,7 @@ private let keyboard = BluetoothAddress(rawValue: "AA:BB:CC:DD:EE:02")!
     }
 
     @Test func linksOfEachKindHaveTheirOwnBuffers() async throws {
-        var fixture = try await Fixture()
+        var fixture = try await ClassicFixture()
         let classic = fixture.classic
         async let connecting = classic.connect(headset)
         _ = try await fixture.wait(0x0405)
@@ -305,7 +309,7 @@ private let keyboard = BluetoothAddress(rawValue: "AA:BB:CC:DD:EE:02")!
     }
 
     @Test func sharedBuffersServeBothKinds() async throws {
-        let fixture = try await Fixture(ClassicController(dedicated: false))
+        let fixture = try await ClassicFixture(ClassicController(dedicated: false))
         #expect(await fixture.fake.sent(0x1005).count == 1)
         let classic = fixture.classic
         async let connecting = classic.connect(headset)

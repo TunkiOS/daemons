@@ -36,6 +36,27 @@ public struct BluetoothBond: Codable, Equatable, Sendable {
     public init(peer: BluetoothPeer) { self.peer = peer }
 }
 
+/// The link key that a BR/EDR device was paired with.
+public struct ClassicBond: Codable, Equatable, Sendable {
+    public let address: BluetoothAddress
+    public let key: Data
+    /// The kind of key, by the number that HCI has for it.
+    public let kind: UInt8
+    public var name: String?
+    public var deviceClass: UInt32?
+
+    public init(address: BluetoothAddress, key: Data, kind: UInt8, name: String? = nil, deviceClass: UInt32? = nil) throws {
+        (self.address, self.key, self.kind, self.name, self.deviceClass) = (address, key, kind, name, deviceClass)
+        guard isValid else { throw BluetoothHostError.invalidParameter }
+    }
+
+    /// Whether the pairing was safe from a device in between.
+    public var authenticated: Bool { kind == 5 || kind == 8 }
+    public var secureConnections: Bool { kind == 7 || kind == 8 }
+    /// Keys of a PIN, or of simple pairing on either curve. Debug keys and unit keys, which aren't secret, are left out.
+    fileprivate var isValid: Bool { key.count == 16 && [0, 4, 5, 7, 8].contains(kind) && (name?.utf8.count ?? 0) <= 248 }
+}
+
 /// Persistent bonded CCCD state.
 public struct BondSubscription: Codable, Equatable, Sendable {
     public let peer: BluetoothPeer
@@ -54,6 +75,7 @@ public actor BondStore {
         var subscriptions: [BondSubscription] = []
         var localName: String?
         var aliases: [String: String]?
+        var classicBonds: [ClassicBond]?
     }
 
     private let path: URL
@@ -144,6 +166,36 @@ public actor BondStore {
         document = next
     }
 
+    public func classicBonds() -> [ClassicBond] { document.classicBonds ?? [] }
+    public func classicBond(for address: BluetoothAddress) -> ClassicBond? { document.classicBonds?.first { $0.address == address } }
+
+    public func saveClassic(_ bond: ClassicBond, replacing: Bool) throws {
+        var next = document
+        var bonds = next.classicBonds ?? []
+        if let index = bonds.firstIndex(where: { $0.address == bond.address }) {
+            guard replacing || bonds[index] == bond else { throw BluetoothHostError.unauthorized }
+            bonds[index] = bond
+        } else {
+            guard bonds.count < capacity else { throw BluetoothHostError.insufficientResources }
+            bonds.append(bond)
+        }
+        next.classicBonds = bonds
+        try Self.validate(next, capacity: capacity)
+        try Self.save(next, to: path)
+        document = next
+    }
+
+    /// Forget a device's link key. False if there was none.
+    @discardableResult
+    public func removeClassic(_ address: BluetoothAddress) throws -> Bool {
+        guard classicBond(for: address) != nil else { return false }
+        var next = document
+        next.classicBonds?.removeAll { $0.address == address }
+        try Self.save(next, to: path)
+        document = next
+        return true
+    }
+
     public func markSystemHID(_ peer: BluetoothPeer) throws {
         guard let bond = bond(for: peer), let index = document.bonds.firstIndex(where: { $0.peer == bond.peer }) else { return }
         var next = document
@@ -222,6 +274,8 @@ public actor BondStore {
               (document.aliases?.count ?? 0) <= 512,
               (document.aliases ?? [:]).allSatisfy({ (try? BluetoothPeer($0.key)) != nil && $0.value.utf8.count <= 248 })
         else { throw BluetoothHostError.invalidPacket }
+        let classic = document.classicBonds ?? []
+        guard classic.count <= capacity, Set(classic.map(\.address)).count == classic.count, classic.allSatisfy(\.isValid) else { throw BluetoothHostError.invalidPacket }
         for bond in document.bonds {
             guard bond.peer.type <= 3 else { throw BluetoothHostError.invalidPacket }
             for key in [bond.peerKey, bond.localKey].compactMap({ $0 }) {
