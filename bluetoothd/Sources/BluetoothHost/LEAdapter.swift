@@ -76,13 +76,20 @@ public struct Advertisement: Sendable, Equatable {
 
     public var scanResponse: Bool { extended ? eventType & 8 != 0 : eventType == 4 }
 
-    public var localName: String? {
+    public var localName: String? { AdvertisementElement.localName(in: data) }
+
+    public var serviceUUIDs: [BluetoothUUID] { AdvertisementElement.serviceUUIDs(in: data) }
+}
+
+extension AdvertisementElement {
+    /// The complete name in the data, or else a shortened one.
+    static func localName(in data: Data) -> String? {
         guard let elements = try? AdvertisementElement.decode(data) else { return nil }
         let name = elements.first(where: { $0.type == 0x09 }) ?? elements.first(where: { $0.type == 0x08 })
         return name.flatMap { String(data: $0.value, encoding: .utf8) }
     }
 
-    public var serviceUUIDs: [BluetoothUUID] {
+    static func serviceUUIDs(in data: Data) -> [BluetoothUUID] {
         guard let elements = try? AdvertisementElement.decode(data) else { return [] }
         return elements.flatMap { element -> [BluetoothUUID] in
             let length: Int
@@ -229,6 +236,10 @@ public actor LEAdapter {
         return stream
     }
 
+    /// HCI general event bits are event-code minus one. Command and
+    /// completed-packet events are always reported by the controller.
+    static let eventMask: UInt64 = [5, 8, 12, 16, 26, 48, 62].reduce(0) { $0 | (1 << ($1 - 1)) }
+
     private func removeListener(_ id: UUID) { listeners.removeValue(forKey: id) }
     private func emit(_ event: LEAdapterEvent) {
         for (id, continuation) in listeners {
@@ -268,17 +279,15 @@ public actor LEAdapter {
             guard leBuffer.count == 3 else { throw BluetoothHostError.invalidPacket }
             var length = Int(leBuffer.uint16(at: 0))
             var count = Int(leBuffer[2])
-            if count == 0 {
+            let dedicated = count != 0
+            if !dedicated {
                 let shared = try await controller.command(opcode: 0x1005)
                 guard shared.count == 7 else { throw BluetoothHostError.invalidPacket }
                 length = Int(shared.uint16(at: 0))
                 count = Int(shared.uint16(at: 3))
             }
-            try await controller.configureACL(length: length, count: count)
-            // HCI general event bits are event-code minus one. Command and
-            // completed-packet events are always reported by the controller.
-            let eventMask: UInt64 = [5, 8, 12, 16, 26, 48, 62].reduce(0) { $0 | (1 << ($1 - 1)) }
-            _ = try await controller.command(opcode: 0x0c01, parameters: Data(littleEndian: eventMask))
+            try await controller.configureACL(length: length, count: count, dedicated: dedicated)
+            _ = try await controller.command(opcode: 0x0c01, parameters: Data(littleEndian: Self.eventMask))
             var leMask: UInt64 = 0x1f
             if version[0] >= 7 { leMask |= 0x7e0 }
             if version[0] >= 9 { leMask |= 0x3f800 }
