@@ -132,6 +132,8 @@ public actor BluetoothHost {
     }
 
     public let adapter: LEAdapter
+    /// BR/EDR on the same controller; it has no `info` if the controller is LE only.
+    public let classic: ClassicAdapter
     public let database: LocalGATTDatabase
     public let store: BondStore
     public let policy: BluetoothAdminPolicy
@@ -195,6 +197,7 @@ public actor BluetoothHost {
 
     public init(adapter: LEAdapter, store: BondStore, policy: BluetoothAdminPolicy = BluetoothAdminPolicy(), hidFactory: HIDDeviceFactory? = nil) {
         self.adapter = adapter
+        self.classic = ClassicAdapter(controller: adapter.controller)
         self.store = store
         self.policy = policy
         self.hidFactory = hidFactory
@@ -242,10 +245,14 @@ public actor BluetoothHost {
 
     private func finishOpening(_ value: LEControllerInfo) async throws {
         info = value
+        do { _ = try await classic.open() }
+        catch BluetoothHostError.unsupported { /* An LE controller. */ }
+        catch { BluetoothLogging.shared.log(.warning, "Bluetooth Classic is unavailable: \(error)") }
         try await refreshHIDScan()
     }
 
     public func close() async {
+        await classic.close()
         await adapter.close()
         receiver?.cancel()
         receiver = nil
@@ -255,6 +262,7 @@ public actor BluetoothHost {
     }
 
     public func powerOff() async {
+        await classic.close()
         await adapter.powerOff()
         receiver?.cancel()
         receiver = nil
@@ -1043,6 +1051,7 @@ public actor BluetoothHost {
             for handle in enabledAdvertisingSets.keys { try await adapter.enableAdvertisingSet(handle, enabled: false) }
             if legacyAdvertising != nil { try await adapter.stopAdvertising() }
             if tabletMode { try await disconnectSleepingHID() }
+            try await classic.setSuspended(true)
             broadcast(.suspended(true))
         } catch {
             try? await resume()
@@ -1060,6 +1069,7 @@ public actor BluetoothHost {
             try await adapter.enableAdvertisingSet(handle, enabled: true, duration: settings.duration, maximumEvents: settings.events)
         }
         for handle in enabledPeriodicSets { try await adapter.enablePeriodicAdvertising(handle, enabled: true) }
+        try await classic.setSuspended(false)
         suspended = false
         for id in Array(monitors.keys) { monitors[id]?.monitor.resume(now: .now) }
         do { try await applyScan() }
