@@ -71,3 +71,24 @@ import Socket
     let decoded = try JSONDecoder().decode(IPCRemoteDeviceInfo.self, from: JSONSerialization.data(withJSONObject: legacy))
     #expect(!decoded.connecting)
 }
+
+/// The platform layer builds these by hand, so their form in a property list is fixed.
+@Test func classicRequestsAndEventsKeepTheirForm() throws {
+    func form<Value: Codable & Equatable>(_ value: Value) throws -> [String: [String: Any]] {
+        var message: XPCMessageDictionary = [:]
+        try BluetoothXPC.setPayload(value, on: &message)
+        #expect(try BluetoothXPC.payload(Value.self, from: message) == value)
+        guard case .data(let bytes)? = message["payload"] else { throw IPCError(domain: "test", code: 1, message: "Missing payload") }
+        return try #require(PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: [String: Any]])
+    }
+    let open = try #require(try form(IPCRequest.openClassicChannel(peer: "11:22:33:44:55:66", transport: .rfcomm, number: 0, service: "1101", secure: true))["openClassicChannel"])
+    #expect(open["peer"] as? String == "11:22:33:44:55:66" && open["transport"] as? String == "rfcomm" && open["number"] as? Int == 0)
+    #expect(open["service"] as? String == "1101" && open["secure"] as? Bool == true)
+    // What there is nothing to say of is left out.
+    #expect(try #require(try form(IPCRequest.startClassicInquiry(durationMilliseconds: nil))["startClassicInquiry"]).isEmpty)
+    #expect(try form(IPCRequest.classicController)["classicController"]?.isEmpty == true)
+    let channel = IPCClassicChannel(identifier: UUID(), peer: "11:22:33:44:55:66", transport: .l2cap, number: 0x1001, incomingMTU: 1024, outgoingMTU: 672)
+    let opened = try #require(try form(IPCEvent.classicChannelOpened(channel))["classicChannelOpened"]?["_0"] as? [String: Any])
+    #expect(opened["identifier"] as? String == channel.identifier.uuidString && opened["transport"] as? String == "l2cap" && opened["outgoingMTU"] as? Int == 672)
+    #expect(try form(IPCResponse.classicRecords([Data([0x35, 0])]))["classicRecords"]?["_0"] as? [Data] == [Data([0x35, 0])])
+}

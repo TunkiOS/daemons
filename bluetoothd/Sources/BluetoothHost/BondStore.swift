@@ -185,6 +185,16 @@ public actor BondStore {
         document = next
     }
 
+    /// Keep the name of a paired device.
+    public func setClassicName(_ name: String, for address: BluetoothAddress) throws {
+        guard let index = document.classicBonds?.firstIndex(where: { $0.address == address }), document.classicBonds?[index].name != name else { return }
+        var next = document
+        next.classicBonds?[index].name = name
+        try Self.validate(next, capacity: capacity)
+        try Self.save(next, to: path)
+        document = next
+    }
+
     /// Forget a device's link key. False if there was none.
     @discardableResult
     public func removeClassic(_ address: BluetoothAddress) throws -> Bool {

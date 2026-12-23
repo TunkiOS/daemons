@@ -46,7 +46,7 @@ let package = Package(
             .linkedFramework("IOKit"), .linkedFramework("CoreFoundation")
         ]),
         .executableTarget(name: "btutil", dependencies: ["BluetoothIPC", .product(name: "Socket", package: "Socket")]),
-        .testTarget(name: "BluetoothHostTests", dependencies: ["BluetoothHost"]),
+        .testTarget(name: "BluetoothHostTests", dependencies: ["BluetoothHost", "BluetoothIPC", "bluetoothd", .product(name: "Socket", package: "Socket")]),
         .testTarget(name: "BluetoothIPCTests", dependencies: ["BluetoothIPC", .product(name: "Socket", package: "Socket")]),
         .testTarget(name: "BluetoothTransportTests", dependencies: ["BluetoothTransportDarwin", .product(name: "SystemPackage", package: "swift-system"), .product(name: "Socket", package: "Socket")])
     ]

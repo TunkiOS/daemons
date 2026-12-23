@@ -141,6 +141,8 @@ public actor BluetoothHost {
     public let serviceDiscovery: ServiceDiscovery
     /// Serial channels to BR/EDR devices.
     public let rfcomm: RFCOMM
+    /// BR/EDR as clients share it.
+    public let classicHost: ClassicHost
     public let database: LocalGATTDatabase
     public let store: BondStore
     public let policy: BluetoothAdminPolicy
@@ -209,6 +211,8 @@ public actor BluetoothHost {
         self.classicL2CAP = ClassicL2CAP(adapter: classic, security: classicSecurity)
         self.serviceDiscovery = ServiceDiscovery(l2cap: classicL2CAP)
         self.rfcomm = RFCOMM(l2cap: classicL2CAP)
+        self.classicHost = ClassicHost(adapter: classic, security: classicSecurity, l2cap: classicL2CAP, discovery: serviceDiscovery, rfcomm: rfcomm,
+                                       store: store, policy: policy)
         self.store = store
         self.policy = policy
         self.hidFactory = hidFactory
@@ -261,6 +265,7 @@ public actor BluetoothHost {
             await classicL2CAP.open()
             try await serviceDiscovery.open()
             try await rfcomm.open()
+            await classicHost.open()
             _ = try await classic.open()
         }
         catch BluetoothHostError.unsupported { /* An LE controller. */ }
@@ -270,6 +275,7 @@ public actor BluetoothHost {
 
     public func close() async {
         await classic.close()
+        await classicHost.close()
         await rfcomm.close()
         await serviceDiscovery.close()
         await classicL2CAP.close()
@@ -284,6 +290,7 @@ public actor BluetoothHost {
 
     public func powerOff() async {
         await classic.close()
+        await classicHost.close()
         await rfcomm.close()
         await serviceDiscovery.close()
         await classicL2CAP.close()
@@ -313,6 +320,7 @@ public actor BluetoothHost {
         guard unregisteringOwners.insert(owner).inserted else { return }
         defer { unregisteringOwners.remove(owner) }
         eventsByOwner.removeValue(forKey: owner)?.finish()
+        await classicHost.unregister(owner)
         scans.removeValue(forKey: owner)
         scanTimers.removeValue(forKey: owner)?.cancel()
         monitors = monitors.filter { $0.value.owner != owner }
@@ -790,6 +798,7 @@ public actor BluetoothHost {
     public func setLocalName(_ name: String) async throws {
         try await store.setLocalName(name)
         try await database.setDeviceName(name)
+        try await classicHost.nameChanged()
         for owner in deviceCallbacks { emit(.localNameChanged(name), to: owner) }
     }
 
