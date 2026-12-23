@@ -28,9 +28,11 @@ The standalone installation contains `/usr/sbin/bluetoothd`, `/usr/bin/btutil`, 
 
 ## Bluetooth Classic
 
-`ClassicAdapter` uses BR/EDR on the controller that the LE adapter has opened, if it isn't an LE-only one: inquiry, device names, connections in both directions, and the local name, class of device and visibility. A device can connect only while the host is connectable. On controllers with separate packet buffers, BR/EDR and LE traffic don't wait for each other. L2CAP channels, SDP and RFCOMM aren't there yet, and nothing of it is offered over XPC, so the daemon doesn't make itself visible or connectable.
+`ClassicAdapter` uses BR/EDR on the controller that the LE adapter has opened, if it isn't an LE-only one: inquiry, device names, connections in both directions, and the local name, class of device and visibility. A device can connect only while the host is connectable. On controllers with separate packet buffers, BR/EDR and LE traffic don't wait for each other. RFCOMM isn't there yet, and nothing of it is offered over XPC, so the daemon doesn't make itself visible or connectable.
 
 `ClassicSecurity` pairs with these devices and encrypts their links: Secure Simple Pairing with numeric comparison, passkeys or neither, with the P-256 curve where both controllers have it, and PINs for older devices. Link keys are stored with the LE bonds, in a list of their own. A pairing that a device begins needs an agent to accept it and never replaces a stored key; without an answer in 30 seconds it is refused. Links with encryption keys shorter than 7 bytes are ended. Out-of-band pairing, and deriving keys between LE and BR/EDR, aren't supported.
+
+`ClassicL2CAP` opens and accepts channels in basic mode, optionally on encrypted links only; retransmission and streaming modes, flow specifications and extended channels aren't supported. A channel has 30 seconds to open, and one whose packets nobody receives is closed at 1 MB. `ServiceDiscovery` publishes this host's service records, which devices may read without pairing, and reads the records of a device, by service or all the public ones. A record may have 16 KB.
 
 The `BluetoothIPC` Swift product uses Socket 0.8.0 for native XPC connections and defines the versioned interface, including request, response and asynchronous event types. See `Sources/BluetoothIPC/Protocol.swift` for the operation definitions.
 
