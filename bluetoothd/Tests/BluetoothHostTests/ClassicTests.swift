@@ -14,6 +14,9 @@ actor ClassicController: HCITransport {
     let dedicated: Bool
     var failures: [UInt16: UInt8] = [:]
     var keySize: UInt8 = 16
+    /// Whether packets are sent at once, and the controller that gets them.
+    private var completesPackets = false
+    private var peer: ClassicController?
     /// Commands whose end comes as an event of their own.
     static let statusOnly: Set<UInt16> = [0x0401, 0x0405, 0x0406, 0x0409, 0x040a, 0x0411, 0x0413, 0x0419, 0x042a]
 
@@ -46,11 +49,28 @@ actor ClassicController: HCITransport {
             default: Data()
             }
             event(0x0e, Data([1]) + Data(littleEndian: opcode) + Data([status]) + (status == 0 ? result : Data()))
-        case .acl(let bytes): acl.append(bytes)
+        case .acl(let bytes):
+            acl.append(bytes)
+            if let peer {
+                // The other controller gives its host the first part of a packet with another flag.
+                var bytes = bytes
+                if bytes[1] & 0x30 == 0 { bytes[1] |= 0x20 }
+                await peer.enqueue(.acl(bytes))
+            }
+            if completesPackets { event(0x13, Data([1, bytes[0], bytes[1] & 0x0f, 1, 0])) }
         default: break
         }
     }
     func fail(_ opcode: UInt16, _ status: UInt8) { failures[opcode] = status }
+    func completePackets(to peer: ClassicController? = nil) { completesPackets = true; self.peer = peer }
+    /// The L2CAP packets that were sent on a channel.
+    func packets(on channel: UInt16) -> [Data] {
+        var whole: [Data] = []
+        for packet in acl {
+            if packet[1] & 0x30 == 0x10 { whole[whole.count - 1] += packet.dropFirst(4) } else { whole.append(Data(packet.dropFirst(4))) }
+        }
+        return whole.filter { $0.count >= 4 && $0.uint16(at: 2) == channel }.map { Data($0.dropFirst(4)) }
+    }
     func shorten(keySize: UInt8) { self.keySize = keySize }
     func event(_ code: UInt8, _ parameters: Data) { enqueue(.event(Data([code, UInt8(parameters.count)]) + parameters)) }
     func enqueue(_ packet: HCIPacket) {
