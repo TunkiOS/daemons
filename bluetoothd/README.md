@@ -26,10 +26,14 @@ The standalone installation contains `/usr/sbin/bluetoothd`, `/usr/bin/btutil`, 
 - SMP supports LE legacy pairing, LE Secure Connections, passkeys, numeric comparison, bonding, key distribution and encrypted reconnect. Bonds are stored privately in `/var/db/bluetooth/bluetoothd-keys.json`, with import from the previous daemon's `keys` file.
 - System LE HID devices use the HID over GATT profile and the Darwin HID user device interface. The legacy `btutil status`, `scan`, `pair`, `remove` and `list` commands are retained. Administrative requests require root.
 
+## Bluetooth Classic
+
+`ClassicAdapter` uses BR/EDR on the controller that the LE adapter has opened, if it isn't an LE-only one: inquiry, device names, connections in both directions, and the local name, class of device and visibility. A device can connect only while the host is connectable. On controllers with separate packet buffers, BR/EDR and LE traffic don't wait for each other. Pairing, L2CAP channels, SDP and RFCOMM aren't there yet, and nothing of it is offered over XPC, so the daemon doesn't make itself visible or connectable.
+
 The `BluetoothIPC` Swift product uses Socket 0.8.0 for native XPC connections and defines the versioned interface, including request, response and asynchronous event types. See `Sources/BluetoothIPC/Protocol.swift` for the operation definitions.
 
 ## Validation
 
 The [feature inventory](Documentation/FlossParity.json) records the pinned Linux service methods, their corresponding native operations, and the remaining Phase 1 and Phase 2 work. Hardware validation is tracked separately.
 
-The test suite exercises simulated HCI transport, protocol framing, interoperating ATT peers, GATT procedures, cryptographic vectors and SMP exchanges without using the host machine's Bluetooth controller. System-image integration, real controller testing, bonded HID reconnect across reboot, third-party GATT interoperability and the remaining LE administration, observability and policy surface remain acceptance requirements for deployment. Bluetooth Classic and LE Audio are deferred to Phase 2.
+The test suite exercises simulated HCI transport, protocol framing, interoperating ATT peers, GATT procedures, cryptographic vectors and SMP exchanges without using the host machine's Bluetooth controller. System-image integration, real controller testing, bonded HID reconnect across reboot, third-party GATT interoperability and the remaining LE administration, observability and policy surface remain acceptance requirements for deployment. The rest of Bluetooth Classic, and LE Audio, are deferred to Phase 2.
