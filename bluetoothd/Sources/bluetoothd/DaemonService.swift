@@ -19,9 +19,9 @@ private final class PeerConnection: Sendable {
     private let outgoing: AsyncStream<XPCMessageDictionary>.Continuation
     private let sender: Task<Void, Never>
 
-    init(_ connection: XPCTransportConnection) async {
+    init(_ connection: XPCTransportConnection, privileged: Bool) {
         self.connection = connection
-        privileged = await connection.effectiveUserID == 0
+        self.privileged = privileged
         let (stream, continuation) = AsyncStream.makeStream(of: XPCMessageDictionary.self, bufferingPolicy: .bufferingOldest(256))
         outgoing = continuation
         sender = Task {
@@ -79,21 +79,26 @@ private final class PeerConnection: Sendable {
 final class DaemonService: Sendable {
     private let listeners: [XPCTransportListener]
     private let registry: BluetoothAdapterRegistry
+    private let isPrivileged: @Sendable (XPCTransportConnection) async -> Bool
 
-    init(registry: BluetoothAdapterRegistry) throws {
-        self.registry = registry
-        listeners = try [BluetoothService.machService, BluetoothService.legacyMachService].map {
+    /// Administrative requests are for clients that run as root.
+    convenience init(registry: BluetoothAdapterRegistry) throws {
+        self.init(registry: registry, listeners: try [BluetoothService.machService, BluetoothService.legacyMachService].map {
             try XPCTransportListener(machService: $0)
-        }
+        }) { await $0.effectiveUserID == 0 }
+    }
+
+    init(registry: BluetoothAdapterRegistry, listeners: [XPCTransportListener], isPrivileged: @escaping @Sendable (XPCTransportConnection) async -> Bool) {
+        (self.registry, self.listeners, self.isPrivileged) = (registry, listeners, isPrivileged)
     }
 
     func start() {
         for listener in listeners {
-            Task { [registry] in
+            Task { [registry, isPrivileged] in
                 for await connection in await listener.connections() {
                     Task {
                         let events = await connection.events()
-                        let peer = await PeerConnection(connection)
+                        let peer = PeerConnection(connection, privileged: await isPrivileged(connection))
                         let session = PeerSession(peer: peer, registry: registry)
                         await session.start()
                         for await event in events {
@@ -127,11 +132,14 @@ private actor PeerSession {
     }
     private var requests: [UInt64: RequestTask] = [:]
     private var eventTask: Task<Void, Never>?
+    private var classicEventTask: Task<Void, Never>?
+    private var classicCallbackEnabled = false
     private var legacyTask: Task<Void, Never>?
     private var legacyScan = false
     private var closed = false
     private var serverTransactions: [UUID: CheckedContinuation<Data?, any Error>] = [:]
     private var pairingTransactions: [UUID: CheckedContinuation<PairingAnswer, Never>] = [:]
+    private var classicPairings: [UUID: CheckedContinuation<ClassicPairingAnswer, Never>] = [:]
 
     init(peer: PeerConnection, registry: BluetoothAdapterRegistry) { self.peer = peer; self.registry = registry }
 
@@ -165,6 +173,8 @@ private actor PeerSession {
         host = nil
         eventTask?.cancel()
         eventTask = nil
+        classicEventTask?.cancel()
+        classicEventTask = nil
         let operations = requests.values.filter(\.usesHost).map(\.task)
         for operation in operations { operation.cancel() }
         legacyTask?.cancel()
@@ -172,6 +182,7 @@ private actor PeerSession {
         serverTransactions.removeAll()
         for continuation in pairingTransactions.values { continuation.resume(returning: .reject) }
         pairingTransactions.removeAll()
+        refuseClassicPairings()
         for operation in operations { await operation.value }
         await legacyTask?.value
         await previous?.unregister(previousOwner)
@@ -180,13 +191,17 @@ private actor PeerSession {
         host = next
         if let next {
             let boundOwner = owner
-            let events = await next.register(boundOwner)
+            let events = await next.register(boundOwner), classicEvents = await next.classicHost.register(boundOwner)
             await next.setDeviceCallback(owner: boundOwner, enabled: deviceCallbackEnabled)
             await next.setConnectionCallback(owner: boundOwner, enabled: connectionCallbackEnabled)
             await next.setAdminCallback(owner: boundOwner, enabled: adminCallbackEnabled)
+            await next.classicHost.observe(owner: boundOwner, enabled: classicCallbackEnabled, allDevices: peer.privileged)
             peer.send(IPCEvent.adapter(await next.status().map(Self.adapter)), event: true)
             eventTask = Task { [weak self] in
                 for await event in events { await self?.event(event, owner: boundOwner) }
+            }
+            classicEventTask = Task { [weak self] in
+                for await event in classicEvents { await self?.classicEvent(event, owner: boundOwner) }
             }
         } else { peer.send(IPCEvent.adapter(nil), event: true) }
     }
@@ -464,8 +479,127 @@ private actor PeerSession {
             guard let continuation = pairingTransactions.removeValue(forKey: transaction) else { throw BluetoothHostError.invalidHandle }
             if accepted, let passkey, passkey < 1_000_000 { continuation.resume(returning: .passkey(passkey)) }
             else { continuation.resume(returning: accepted ? .accept : .reject) }
+        case .classicController, .setClassicDiscoverable, .setClassicCallback, .listClassicDevices, .refreshClassicDevice, .startClassicInquiry, .stopClassicInquiry,
+             .connectClassic, .disconnectClassic, .pairClassic, .cancelClassicPairing, .unpairClassic, .registerClassicPairingAgent, .unregisterClassicPairingAgent,
+             .classicPairingAnswer, .findClassicRecords, .publishClassicRecord, .unpublishClassicRecord, .openClassicChannel, .listenClassicChannel,
+             .unlistenClassicChannel, .sendClassicChannel, .receiveClassicChannel, .closeClassicChannel:
+            return try await executeClassic(request, host.classicHost, owner)
         }
         return .success
+    }
+
+    // MARK: Bluetooth Classic
+
+    private func executeClassic(_ request: IPCRequest, _ classic: ClassicHost, _ owner: UUID) async throws -> IPCResponse {
+        switch request {
+        case .classicController: return .classicController(await classic.controller().map(Self.classicController))
+        case .setClassicDiscoverable(let enabled): try requirePrivilege(); try await classic.setDiscoverable(owner: owner, enabled)
+        case .setClassicCallback(let enabled):
+            classicCallbackEnabled = enabled
+            await classic.observe(owner: owner, enabled: enabled, allDevices: peer.privileged)
+        case .listClassicDevices: return .classicDevices(await classic.devices(owner: owner, all: peer.privileged).map(Self.classicDevice))
+        case .refreshClassicDevice(let device): return .classicDevice(Self.classicDevice(try await classic.refresh(owner: owner, Self.address(device))))
+        case .startClassicInquiry(let duration): try await classic.startInquiry(owner: owner, duration: duration.map { .milliseconds($0) })
+        case .stopClassicInquiry: await classic.stopInquiry(owner: owner)
+        case .connectClassic(let device): try await classic.connect(owner: owner, Self.address(device))
+        case .disconnectClassic(let device): try await classic.disconnect(owner: owner, Self.address(device))
+        case .pairClassic(let device, let io, let authenticated):
+            try requirePrivilege()
+            try await classic.pair(owner: owner, Self.address(device), options: classicPairingOptions(io, authenticated))
+        case .cancelClassicPairing(let device): try requirePrivilege(); await classic.cancelPairing(try Self.address(device))
+        case .unpairClassic(let device): try requirePrivilege(); try await classic.unpair(Self.address(device))
+        case .registerClassicPairingAgent(let io, let authenticated):
+            try requirePrivilege()
+            try await classic.setAgent(owner: owner, classicPairingOptions(io, authenticated))
+        case .unregisterClassicPairingAgent: try requirePrivilege(); try await classic.setAgent(owner: owner, nil)
+        case .classicPairingAnswer(let transaction, let accepted, let passkey, let pin):
+            guard let continuation = classicPairings.removeValue(forKey: transaction) else { throw BluetoothHostError.invalidHandle }
+            let answer: ClassicPairingAnswer = if !accepted { .reject } else if let passkey { .passkey(passkey) } else if let pin { .pin(pin) } else { .accept }
+            continuation.resume(returning: answer)
+        case .findClassicRecords(let device, let service):
+            return .classicRecords(try await classic.records(owner: owner, of: service.map(Self.uuid), on: Self.address(device)).map(\.data))
+        case .publishClassicRecord(let data):
+            guard let record = ServiceRecord(data: data) else { throw BluetoothHostError.invalidParameter }
+            return .classicRecord(try await classic.publish(owner: owner, record))
+        case .unpublishClassicRecord(let record): try await classic.unpublish(owner: owner, record)
+        case .openClassicChannel(let device, let transport, let number, let service, let secure):
+            // What is typed on a keyboard goes over these.
+            if transport == .l2cap, number == 0x11 || number == 0x13 { try requirePrivilege() }
+            return .classicChannel(Self.classicChannel(try await classic.openChannel(owner: owner, Self.address(device), Self.classicTransport(transport),
+                                                                                     number: number, service: service.map(Self.uuid), encrypted: secure)))
+        case .listenClassicChannel(let transport, let number, let secure):
+            // The numbers of the protocols that Bluetooth defines.
+            if transport == .l2cap, (1...0x1000).contains(number) { try requirePrivilege() }
+            return .classicChannelNumber(try await classic.listen(owner: owner, Self.classicTransport(transport), number: number, encrypted: secure))
+        case .unlistenClassicChannel(let transport, let number): try await classic.stopListening(owner: owner, Self.classicTransport(transport), number: number)
+        case .sendClassicChannel(let channel, let data): try await classic.send(owner: owner, channel: channel, data)
+        case .receiveClassicChannel(let channel): return .data(try await classic.receive(owner: owner, channel: channel))
+        case .closeClassicChannel(let channel): try await classic.closeChannel(owner: owner, channel)
+        default: throw BluetoothHostError.invalidParameter
+        }
+        return .success
+    }
+
+    private func classicPairingOptions(_ io: UInt8, _ authenticated: Bool) throws -> ClassicPairingOptions {
+        guard let capabilities = PairingIO(rawValue: io) else { throw BluetoothHostError.invalidParameter }
+        return ClassicPairingOptions(io: capabilities, requiresAuthentication: authenticated) { [weak self] in await self?.classicPairingPrompt($0) ?? .reject }
+    }
+
+    /// Ask the client. The host cancels this when the pairing ends or there is no answer in time.
+    private func classicPairingPrompt(_ prompt: ClassicPairingPrompt) async -> ClassicPairingAnswer {
+        guard !closed, classicPairings.count < 8 else { return .reject }
+        let id = UUID()
+        let (device, kind, number, pin): (BluetoothAddress, String, UInt32?, String?) = switch prompt {
+        case .authorize(let device): (device, "authorize", nil, nil)
+        case .confirmNumber(let device, let number): (device, "confirm", number, nil)
+        case .enterPasskey(let device): (device, "passkey", nil, nil)
+        case .enterPIN(let device): (device, "pin", nil, nil)
+        case .showPasskey(let device, let number): (device, "displayPasskey", number, nil)
+        case .showPIN(let device, let pin): (device, "displayPIN", nil, pin)
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled { continuation.resume(returning: .reject); return }
+                classicPairings[id] = continuation
+                peer.send(IPCEvent.classicPairingPrompt(transaction: id, peer: device.rawValue, kind: kind, number: number, pin: pin), event: true)
+            }
+        } onCancel: { Task { await self.endClassicPairing(id) } }
+    }
+    private func endClassicPairing(_ id: UUID) {
+        guard let continuation = classicPairings.removeValue(forKey: id) else { return }
+        continuation.resume(returning: .reject)
+        if !closed { peer.send(IPCEvent.classicPairingEnded(transaction: id), event: true) }
+    }
+    private func refuseClassicPairings() { for id in Array(classicPairings.keys) { endClassicPairing(id) } }
+
+    private func classicEvent(_ event: ClassicHostEvent, owner: UUID) {
+        guard !closed, owner == self.owner else { return }
+        let message: IPCEvent = switch event {
+        case .controllerChanged(let state): .classicControllerChanged(state.map(Self.classicController))
+        case .deviceFound(let device): .classicDeviceFound(Self.classicDevice(device))
+        case .deviceChanged(let device): .classicDeviceChanged(Self.classicDevice(device))
+        case .deviceRemoved(let address): .classicDeviceRemoved(peer: address.rawValue)
+        case .inquiryFinished(let error): .classicInquiryFinished(error: error.map(Self.error))
+        case .channelOpened(let channel): .classicChannelOpened(Self.classicChannel(channel))
+        }
+        peer.send(message, event: true)
+    }
+
+    private static func address(_ text: String) throws -> BluetoothAddress {
+        guard let address = BluetoothAddress(rawValue: text.uppercased()) else { throw BluetoothHostError.invalidParameter }
+        return address
+    }
+    private static func classicTransport(_ value: IPCClassicTransport) -> ClassicTransport { value == .rfcomm ? .rfcomm : .l2cap }
+    private static func classicController(_ value: ClassicControllerState) -> IPCClassicController {
+        IPCClassicController(address: value.address.rawValue, name: value.name, deviceClass: value.deviceClass, discoverable: value.discoverable, connectable: value.connectable)
+    }
+    private static func classicDevice(_ value: ClassicDevice) -> IPCClassicDevice {
+        IPCClassicDevice(peer: value.address.rawValue, name: value.name, deviceClass: value.deviceClass, rssi: value.rssi, services: value.services.map(\.rawValue),
+                         paired: value.paired, connected: value.connected)
+    }
+    private static func classicChannel(_ value: ClassicChannelInfo) -> IPCClassicChannel {
+        IPCClassicChannel(identifier: value.identifier, peer: value.address.rawValue, transport: value.transport == .rfcomm ? .rfcomm : .l2cap, number: value.number,
+                          incomingMTU: value.incomingMTU, outgoingMTU: value.outgoingMTU)
     }
 
     private func requirePrivilege() throws { guard peer.privileged else { throw BluetoothHostError.unauthorized } }
@@ -609,12 +743,15 @@ private actor PeerSession {
         legacyTask = nil
         eventTask?.cancel()
         eventTask = nil
+        classicEventTask?.cancel()
+        classicEventTask = nil
         registryTask?.cancel()
         registryTask = nil
         for continuation in serverTransactions.values { continuation.resume(throwing: ATTError.unlikelyError) }
         serverTransactions.removeAll()
         for continuation in pairingTransactions.values { continuation.resume(returning: .reject) }
         pairingTransactions.removeAll()
+        refuseClassicPairings()
         await host?.unregister(owner)
     }
 
