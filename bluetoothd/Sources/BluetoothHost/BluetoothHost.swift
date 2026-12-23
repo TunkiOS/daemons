@@ -139,6 +139,8 @@ public actor BluetoothHost {
     public let classicL2CAP: ClassicL2CAP
     /// Service records of this host and of BR/EDR devices.
     public let serviceDiscovery: ServiceDiscovery
+    /// Serial channels to BR/EDR devices.
+    public let rfcomm: RFCOMM
     public let database: LocalGATTDatabase
     public let store: BondStore
     public let policy: BluetoothAdminPolicy
@@ -206,6 +208,7 @@ public actor BluetoothHost {
         self.classicSecurity = ClassicSecurity(adapter: classic, store: store)
         self.classicL2CAP = ClassicL2CAP(adapter: classic, security: classicSecurity)
         self.serviceDiscovery = ServiceDiscovery(l2cap: classicL2CAP)
+        self.rfcomm = RFCOMM(l2cap: classicL2CAP)
         self.store = store
         self.policy = policy
         self.hidFactory = hidFactory
@@ -257,6 +260,7 @@ public actor BluetoothHost {
             await classicSecurity.open()
             await classicL2CAP.open()
             try await serviceDiscovery.open()
+            try await rfcomm.open()
             _ = try await classic.open()
         }
         catch BluetoothHostError.unsupported { /* An LE controller. */ }
@@ -266,6 +270,7 @@ public actor BluetoothHost {
 
     public func close() async {
         await classic.close()
+        await rfcomm.close()
         await serviceDiscovery.close()
         await classicL2CAP.close()
         await classicSecurity.close()
@@ -279,6 +284,7 @@ public actor BluetoothHost {
 
     public func powerOff() async {
         await classic.close()
+        await rfcomm.close()
         await serviceDiscovery.close()
         await classicL2CAP.close()
         await classicSecurity.close()
