@@ -134,6 +134,8 @@ public actor BluetoothHost {
     public let adapter: LEAdapter
     /// BR/EDR on the same controller; it has no `info` if the controller is LE only.
     public let classic: ClassicAdapter
+    /// Pairing and encryption of BR/EDR links.
+    public let classicSecurity: ClassicSecurity
     public let database: LocalGATTDatabase
     public let store: BondStore
     public let policy: BluetoothAdminPolicy
@@ -198,6 +200,7 @@ public actor BluetoothHost {
     public init(adapter: LEAdapter, store: BondStore, policy: BluetoothAdminPolicy = BluetoothAdminPolicy(), hidFactory: HIDDeviceFactory? = nil) {
         self.adapter = adapter
         self.classic = ClassicAdapter(controller: adapter.controller)
+        self.classicSecurity = ClassicSecurity(adapter: classic, store: store)
         self.store = store
         self.policy = policy
         self.hidFactory = hidFactory
@@ -245,7 +248,10 @@ public actor BluetoothHost {
 
     private func finishOpening(_ value: LEControllerInfo) async throws {
         info = value
-        do { _ = try await classic.open() }
+        do {
+            await classicSecurity.open()
+            _ = try await classic.open()
+        }
         catch BluetoothHostError.unsupported { /* An LE controller. */ }
         catch { BluetoothLogging.shared.log(.warning, "Bluetooth Classic is unavailable: \(error)") }
         try await refreshHIDScan()
@@ -253,6 +259,7 @@ public actor BluetoothHost {
 
     public func close() async {
         await classic.close()
+        await classicSecurity.close()
         await adapter.close()
         receiver?.cancel()
         receiver = nil
@@ -263,6 +270,7 @@ public actor BluetoothHost {
 
     public func powerOff() async {
         await classic.close()
+        await classicSecurity.close()
         await adapter.powerOff()
         receiver?.cancel()
         receiver = nil
