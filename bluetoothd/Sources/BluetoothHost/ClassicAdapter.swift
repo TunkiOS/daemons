@@ -9,6 +9,7 @@ public struct ClassicControllerInfo: Equatable, Sendable {
     public var inquiryRSSI: Bool { features & (1 << 30) != 0 }
     public var extendedInquiry: Bool { features & (1 << 48) != 0 }
     public var secureSimplePairing: Bool { features & (1 << 51) != 0 }
+    var extendedFeatures: Bool { features & (1 << 63) != 0 }
 }
 
 /// A device's answer to an inquiry.
@@ -81,8 +82,8 @@ public actor ClassicAdapter {
         let timer: Task<Void, Never>
     }
 
-    /// Events of inquiries, names and connections, besides those of LE.
-    static let eventMask: UInt64 = [1, 2, 3, 4, 5, 6, 7, 8, 18, 34, 47].reduce(LEAdapter.eventMask) { $0 | (1 << ($1 - 1)) }
+    /// Events of inquiries, names, connections and pairing, besides those of LE.
+    static let eventMask: UInt64 = [1, 2, 3, 4, 5, 6, 7, 8, 18, 22, 23, 24, 34, 47, 49, 50, 51, 52, 54, 59].reduce(LEAdapter.eventMask) { $0 | (1 << ($1 - 1)) }
     /// The most an inquiry command takes, in units of 1.28 seconds.
     private static let longestInquiry = 48
 
@@ -97,8 +98,8 @@ public actor ClassicAdapter {
     private var accepting: [BluetoothAddress: UInt32] = [:]
     private var inquiry: (id: UUID, deadline: ContinuousClock.Instant?)?
     private var inquiryRunning = false
-    /// What an inquiry told of how to page a device.
-    private var pageHints: [BluetoothAddress: (mode: UInt8, clock: UInt16)] = [:]
+    /// What an inquiry told of a device: its class, and how to page it.
+    private var pageHints: [BluetoothAddress: (mode: UInt8, clock: UInt16, deviceClass: UInt32)] = [:]
     private var name = ""
     private var deviceClass: UInt32 = 0
     private var discoverable = false
@@ -154,6 +155,10 @@ public actor ClassicAdapter {
             if value.extendedInquiry || value.inquiryRSSI {
                 _ = try await controller.command(opcode: 0x0c45, parameters: Data([value.extendedInquiry ? 2 : 1]))
             }
+            if value.secureSimplePairing {
+                _ = try await controller.command(opcode: 0x0c56, parameters: Data([1]))
+                try await enableSecureConnections(value)
+            }
         } catch {
             receiver?.cancel()
             receiver = nil
@@ -164,6 +169,14 @@ public actor ClassicAdapter {
         return value
     }
 
+    /// Let pairing use the P-256 curve, and links AES-CCM, on controllers that have them.
+    private func enableSecureConnections(_ info: ClassicControllerInfo) async throws {
+        guard info.extendedFeatures else { return }
+        let page = try await controller.command(opcode: 0x1004, parameters: Data([2]))
+        guard page.count == 10 else { throw BluetoothHostError.invalidPacket }
+        if page[3] & 1 != 0 { _ = try await controller.command(opcode: 0x0c7a, parameters: Data([1])) }
+    }
+
     /// Stop using BR/EDR. The controller belongs to the LE adapter, which closes it.
     public func close() {
         receiver?.cancel()
@@ -172,6 +185,11 @@ public actor ClassicAdapter {
     }
 
     public func connectedLinks() -> [ClassicLink] { Array(links.values) }
+
+    /// The class of a device, if it told it when it was found or connected.
+    public func deviceClass(of address: BluetoothAddress) -> UInt32? {
+        links.values.first { $0.address == address }?.deviceClass ?? pageHints[address]?.deviceClass
+    }
 
     // MARK: Visibility
 
@@ -385,7 +403,7 @@ public actor ClassicAdapter {
         case 0x02, 0x22, 0x2f:
             for result in ClassicInquiryResult.decode(event) {
                 if pageHints.count >= 256 { pageHints.removeAll() }
-                pageHints[result.address] = (min(result.pageScanRepetitionMode, 2), result.clockOffset)
+                pageHints[result.address] = (min(result.pageScanRepetitionMode, 2), result.clockOffset, result.deviceClass)
                 if inquiry != nil { emit(.found(result)) }
             }
         case 0x03: await connectionComplete(data)
