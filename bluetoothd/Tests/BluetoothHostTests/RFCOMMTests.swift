@@ -232,6 +232,7 @@ private func data(_ channel: UInt8, _ payload: String, credits: UInt8 = 0, initi
     @Test func aDeviceThatNeverAnswersIsGivenUp() async throws {
         let bench = Bench(initiator: true, patience: .milliseconds(100))
         await #expect(throws: BluetoothHostError.timedOut) { try await bench.session.start() }
+        while await bench.ends.all.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         #expect(await bench.ends.all.count == 1)
         let refused = Bench(initiator: true), session = refused.session
         let starting = Task { try await session.start() }
